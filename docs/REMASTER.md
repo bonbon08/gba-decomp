@@ -10,6 +10,9 @@ spiel --hd 4 --aa 8 --blend
 Farbstreifen weiche Verläufe, `--lcd` zeigt die blassen Farben des Geräts, `--raster` das Bildpunktraster. Am Spielablauf ändert das nichts. Alles steht
 auch in den Einstellungen (F12); was dort gewählt wurde, geht den Startoptionen vor.
 
+Gerechnet wird auf bis zu vier Kernen und nie feiner, als das Fenster zeigen kann. Ist der Rechner trotzdem zu langsam, lässt das Programm Bilder aus, statt
+das Spiel zu bremsen; dann helfen eine kleinere Auflösung oder `--aa 4`.
+
 Ein breiteres Bild gibt es nicht: Die Spiele laden nur, was auf 240×160 Punkten zu sehen ist.
 
 ## Grafikpakete

@@ -298,3 +298,19 @@ def test_interrupt_during_a_bios_call_may_call_the_bios(exe, run, tmp_path):
     d = ram(run, exe, module(tmp_path, a), tmp_path, frames=60)
     rounds, hits = struct.unpack_from("<2I", d, EWRAM + 0x20000)
     assert 55 <= hits <= 60 and rounds > 10
+
+
+def test_picture_does_not_depend_on_the_number_of_cores(exe, run, tmp_path):
+    """Gedrehte Ebene, Glaettung und Farbverlauf, einmal auf allen Kernen und einmal auf einem"""
+    a = Asm()
+    a.to_thumb().const(0, 0x04000000).const(1, 0x0403).t(0x6001).const(1, 0x00100120).t(0x6201)                 # Modus 3, Ebene 2 gedreht
+    a.const(2, 0x06000000).const(3, 0x9600).const(4, 0x41C64E6D).const(5, 12345)
+    a.mark("loop").t(0x4365, 0x3507, 0x0C2E, 0x07F6, 0x0FF6, 0x0236, 0x18F6, 0x8016, 0x3202, 0x3B01).branch("loop", 1)
+    a.mark("spin").const(0, 0x04000028).t(0x3710, 0x6007, 0xDF05).branch("spin")
+    p = module(tmp_path, a)
+    args = [exe, p, "--frames", 12, "--draw", 1, "--hd", 4, "--aa", 8, "--blend"]
+    many = [z for z in run(*args).splitlines() if z.startswith("Bild ")]
+    if not shutil.which("taskset"):
+        pytest.skip("taskset fehlt")
+    one = [z for z in run("taskset", "-c", "0", *args).splitlines() if z.startswith("Bild ")]
+    assert len(many) == 12 and many == one

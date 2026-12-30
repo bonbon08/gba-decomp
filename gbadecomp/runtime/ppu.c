@@ -1,14 +1,17 @@
 /* Bildaufbau zeilenweise. Gedrehte und gestreckte Ebenen und Figuren entstehen auf Wunsch in hoeherer Aufloesung. */
+#include <stdatomic.h>
 #include "gba.h"
 #include "pack.h"
 #include "video.h"
 #define IO(a) m.io[(a) >> 1]
 #define CLEAR 0x8000u
 #define MAXW (SCREEN_W * MAX_HD)
-int hd = 1, screen_hd = 1;
+int hd = 1, screen_hd = 1, hd_limit = MAX_HD;
+u8 screen_fine[SCREEN_H];              /* 0: von dieser Zeile stehen nur SCREEN_W Punkte in screen, 1: alle S * S * SCREEN_W */
 u16 screen[SCREEN_H * MAX_HD * SCREEN_W * MAX_HD];
-static u16 bg[4][MAXW], flat[4][SCREEN_W], obj[MAXW];
-static u8 obj_at[MAXW], obj_win[MAXW], win[MAXW];      /* obj_at: Rang, 4 = halbdurchsichtig, 8 = vorhanden */
+static _Thread_local u16 bg[4][MAXW], obj[MAXW];
+static u16 flat[4][SCREEN_W];
+static _Thread_local u8 obj_at[MAXW], obj_win[MAXW], win[MAXW];      /* obj_at: Rang, 4 = halbdurchsichtig, 8 = vorhanden */
 
 static u16 color(int i) { return ((u16 *)m.pal)[i] & 0x7FFF; }
 static void text_line(int n, int y, u16 *o) {
@@ -77,10 +80,10 @@ static void affine_line(int n, int y, int sub, int S, u16 *o) {
 static const u8 obj_w[4][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}, {8, 8, 8, 8}}, obj_h[4][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}, {8, 8, 8, 8}};
 /* Welche Figuren liegen auf dieser Zeile; liefert, ob eine davon gedreht ist */
 static u8 found[128];
-static int n_found;
+static int n_found, turn_from, turn_to;       /* Spalten mit gedrehten Figuren */
 static int obj_find(int y) {
     int turned = 0;
-    n_found = 0;
+    n_found = 0; turn_from = SCREEN_W; turn_to = 0;
     if (!(IO(0) & 0x1000)) return 0;
     for (int i = 0; i < 128; i++) {
         const u16 *a = (u16 *)(m.oam + 8 * i);
@@ -90,10 +93,15 @@ static int obj_find(int y) {
         if (((y - (a[0] & 255)) & 255) >= h || (a[0] >> 10 & 3) == 3) continue;
         found[n_found++] = i;
         turned |= aff;
+        if (aff) {
+            int x = (i32)((u32)a[1] << 23) >> 23, e = x + (obj_w[a[0] >> 14][a[1] >> 14] << twice);
+            if (x < turn_from) turn_from = x < 0 ? 0 : x;
+            if (e > turn_to) turn_to = e > SCREEN_W ? SCREEN_W : e;
+        }
     }
     return turned;
 }
-static void obj_line(int y, int sub, int S) {
+static void obj_line(int y, int sub, int S, int x0_, int x1_) {      /* nur die Spalten von x0_ bis x1_ */
     int W = SCREEN_W * S, mode = IO(0) & 7, one = IO(0) >> 6 & 1;
     memset(obj_at, 0, W); memset(obj_win, 0, W);
     for (int j = 0; j < n_found; j++) {
@@ -111,6 +119,8 @@ static void obj_line(int y, int sub, int S) {
         const Image *q = pack_on ? pack_object(found[j]) : 0;
         if (S != pack_scale || mos) q = 0;
         if (to > W) to = W;
+        if (from < x0_ * S) from = x0_ * S;
+        if (to > x1_ * S) to = x1_ * S;
         for (int x = from; x < to; x++) {
             int dx = x - x0 * S, u, v, fu = 0, fv = 0;
             if (mh > 1) { dx = (x / S - x / S % mh - x0) * S; if (dx < 0) dx = 0; }
@@ -156,7 +166,7 @@ static u16 mix(u32 a, u32 b, u32 ea, u32 eb) {
     u32 r = ((a & 31) * ea + (b & 31) * eb) >> 4, g = ((a >> 5 & 31) * ea + (b >> 5 & 31) * eb) >> 4, l = ((a >> 10 & 31) * ea + (b >> 10 & 31) * eb) >> 4;
     return (r > 31 ? 31 : r) | (g > 31 ? 31 : g) << 5 | (l > 31 ? 31 : l) << 10;
 }
-static void compose(u16 *out, int W, const u16 *const layer[4], u32 shown) {
+static void compose(u16 *out, int from, int W, const u16 *const layer[4], u32 shown) {
     int id[4], pr[4], n = 0;
     for (int p = 0; p < 4; p++) for (int i = 0; i < 4; i++) if (shown >> i & 1 && (IO(8 + 2 * i) & 3) == p) { id[n] = i; pr[n++] = p; }
     u32 ctl = IO(0x50), first = ctl & 63, second = ctl >> 8 & 63, fx = ctl >> 6 & 3, ea = IO(0x52) & 31, eb = IO(0x52) >> 8 & 31, ey = IO(0x54) & 31;
@@ -164,7 +174,7 @@ static void compose(u16 *out, int W, const u16 *const layer[4], u32 shown) {
     if (eb > 16) eb = 16;
     if (ey > 16) ey = 16;
     u16 back = color(0);
-    for (int x = 0; x < W; x++) {
+    for (int x = from; x < W; x++) {
         u32 w = win[x], c[2] = {back, back}, l[2] = {5, 5};
         int got = 0, op = w & 16 && obj_at[x] & 8 ? obj_at[x] & 3 : 9;
         for (int j = 0; j < n && got < 2; j++) {
@@ -183,44 +193,66 @@ static void compose(u16 *out, int W, const u16 *const layer[4], u32 shown) {
     }
 }
 static int line_hd = 1;         /* gilt fuer ein ganzes Bild */
+static struct { int y, S, s, W; u32 shown, turned; u16 *out; atomic_int next; } job;
+static void sub_lines(void) {               /* die feinen Teilzeilen einer Zeile */
+    int y = job.y, S = job.S, s = job.s, W = job.W;
+    const u16 *layer[4];
+    for (int n = 0; n < 4; n++) {
+        layer[n] = bg[n];
+        if (!((job.shown & ~job.turned) >> n & 1)) continue;
+        if (s == 1) layer[n] = flat[n]; else for (int x = 0; x < SCREEN_W; x++) for (int i = 0; i < s; i++) bg[n][x * s + i] = flat[n][x];
+    }
+    for (int k; (k = atomic_fetch_add(&job.next, 1)) < s;) {
+        for (int n = 2; n < 4; n++) if (job.turned >> n & 1) affine_line(n, y, k, s, bg[n]);
+        if (pack_on) for (int n = 0; n < 4; n++) if ((job.shown & ~job.turned) >> n & 1) {
+            if (pack_scale) for (int x = 0; x < W; x++) bg[n][x] = flat[n][x / s];
+            pack_line(n, y, k, s, s == 1 && !pack_scale ? flat[n] : bg[n]);
+            if (pack_scale) layer[n] = bg[n];
+        }
+        obj_line(y, k, s, 0, SCREEN_W);
+        windows(y, s);
+        compose(job.out + (size_t)k * SCREEN_W * S, 0, SCREEN_W * s, layer, job.shown);
+    }
+}
+static void turned_objects(void) {          /* die Spalten, in denen gedrehte Figuren stehen; alle Ebenen liegen grob in flat */
+    int S = job.S;
+    const u16 *layer[4];
+    for (int n = 0; n < 4; n++) {
+        layer[n] = bg[n];
+        if (job.shown >> n & 1) for (int x = turn_from; x < turn_to; x++) for (int i = 0; i < S; i++) bg[n][x * S + i] = flat[n][x];
+    }
+    for (int k; (k = atomic_fetch_add(&job.next, 1)) < S;) {
+        obj_line(job.y, k, S, turn_from, turn_to);
+        windows(job.y, S);
+        compose(job.out + (size_t)k * job.W, turn_from * S, turn_to * S, layer, job.shown);
+    }
+}
 void ppu_line(int y) {
-    if (!y) line_hd = pack_scale ? pack_scale : hd;
+    if (!y) line_hd = pack_scale ? pack_scale : hd < hd_limit ? hd : hd_limit;
     int S = line_hd, W = SCREEN_W * S;
     u16 *out = screen + (size_t)y * S * W;
     u32 d = IO(0), mode = d & 7;
     static const u8 has[8] = {15, 7, 12, 4, 4, 4, 0, 0}, turns[8] = {0, 4, 12, 4, 4, 4, 0, 0};
     u32 shown = d >> 8 & 15 & has[mode], turned = shown & turns[mode];
     if (no_picture) ;
-    else if (d & 0x80) for (int i = 0; i < W * S; i++) out[i] = 0x7FFF;
+    else if (d & 0x80) { for (int i = 0; i < SCREEN_W; i++) out[i] = 0x7FFF; screen_fine[y] = 0; }
     else {
-        int fine = obj_find(y) || pack_scale;                                  /* lohnt sich die feine Aufloesung in dieser Zeile? */
+        int objects = obj_find(y), fine = pack_scale;                           /* lohnt sich die feine Aufloesung in dieser Zeile? */
         for (int n = 2; n < 4; n++) if (turned >> n & 1) {
             int b = 0x20 + 16 * (n - 2);
             if (IO(b) != 256 || IO(b + 2) || IO(b + 4) || (IO(b + 6) != 256 && mode > 2) || m.ref[n - 2][0] & 255 || m.ref[n - 2][1] & 255) fine = 1;
         }
-        int s = fine ? S : 1;
-        const u16 *layer[4];
-        for (int n = 0; n < 4; n++) {
-            layer[n] = bg[n];
-            if (!((shown & ~turned) >> n & 1)) continue;
-            text_line(n, y, flat[n]);
-            if (s == 1) layer[n] = flat[n];
-            else for (int x = 0; x < W; x++) bg[n][x] = flat[n][x / s];
-        }
-        for (int k = 0; k < s; k++) {
-            for (int n = 2; n < 4; n++) if (turned >> n & 1) affine_line(n, y, k, s, bg[n]);
-            if (pack_on) for (int n = 0; n < 4; n++) if ((shown & ~turned) >> n & 1) {
-                if (pack_scale) for (int x = 0; x < W; x++) bg[n][x] = flat[n][x / s];
-                pack_line(n, y, k, s, s == 1 && !pack_scale ? flat[n] : bg[n]);
-                if (pack_scale) layer[n] = bg[n];
-            }
-            obj_line(y, k, s);
-            windows(y, s);
-            compose(out + (size_t)k * W, SCREEN_W * s, layer, shown);
-        }
-        if (s < S) {
-            for (int x = W - 1; x >= 0; x--) out[x] = out[x / S];
+        if (S == 1) fine = objects = 0;
+        for (int n = 0; n < 4; n++) if ((shown & ~turned) >> n & 1) text_line(n, y, flat[n]);
+        job.y = y; job.S = S; job.s = fine ? S : 1; job.W = W; job.shown = shown; job.turned = turned; job.out = out; job.next = 0;
+        if (fine && !pack_on && S > 2) everybody(sub_lines); else sub_lines();
+        screen_fine[y] = fine || (objects && turn_from < turn_to);
+        if (!fine && screen_fine[y]) {                                          /* nur gedrehte Figuren: ringsum genuegt die grobe Zeile */
+            for (int x = SCREEN_W - 1; x >= 0; x--) for (int i = S - 1; i >= 0; i--) out[x * S + i] = out[x];
             for (int k = 1; k < S; k++) memcpy(out + (size_t)k * W, out, W * 2);
+            for (int n = 2; n < 4; n++) if (turned >> n & 1) memcpy(flat[n], bg[n], sizeof flat[n]);
+            job.next = 0;
+            if ((turn_to - turn_from) * S * S > 4000) everybody(turned_objects); else turned_objects();
         }
     }
     for (int n = 0; n < 2; n++) if (mode && mode < 6) { m.ref[n][0] += (i16)IO(0x22 + 16 * n); m.ref[n][1] += (i16)IO(0x26 + 16 * n); }

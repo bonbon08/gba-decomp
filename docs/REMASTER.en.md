@@ -10,6 +10,9 @@ game --hd 4 --aa 8 --blend
 into smooth gradients, `--lcd` shows the pale colours of the device, `--raster` its pixel grid. None of this changes the game itself. Everything is in the
 settings too (F12); choices made there take precedence over start options.
 
+Up to four CPU cores share the work, and the picture is never calculated finer than the window can show. If the computer is still too slow, frames are
+dropped instead of slowing the game down; a lower resolution or `--aa 4` helps then.
+
 There is no wider picture: the games only load what is visible in 240×160 pixels.
 
 ## Graphics packs

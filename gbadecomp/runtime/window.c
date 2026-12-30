@@ -330,18 +330,20 @@ int window_main(const char *title) {
         } else audio_frame(menu_open && !starting && net_state != NET_PLAYING && !link_state);
         if (!no_picture) {
         static u32 *px; static int pw, ph;
-        int some = moved || menu_open;       /* im Menue koennen sich die Bildeinstellungen aendern */
-        if (some || !t) video_image(&px, &pw, &ph);
+        int from = 0, to = 0;
+        SDL_FRect dst = picture(r);
+        hd_limit = (int)(dst.h + SCREEN_H - 1) / SCREEN_H;        /* feiner als der Bildschirm zu rechnen, kostet nur Zeit; gilt ab dem naechsten Bild */
+        if (hd_limit < 1) hd_limit = 1; else if (hd_limit > MAX_HD) hd_limit = MAX_HD;
+        if (moved || menu_open || !t) { video_image(&px, &pw, &ph); video_changed(&from, &to); }        /* im Menue koennen sich die Bildeinstellungen aendern */
         if (!t || pw != tw || ph != th || t_hd != hd) {
             if (t) SDL_DestroyTexture(t);
             SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, hd > 1 ? "1" : "0");
             t = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tw = pw, th = ph);
             SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
-            some = 1; t_hd = hd;
+            from = 0; to = ph; t_hd = hd;
         }
-        if (some) SDL_UpdateTexture(t, 0, px, pw * 4);
+        if (to > from) SDL_UpdateTexture(t, &(SDL_Rect){0, from, pw, to - from}, px + (size_t)from * pw, pw * 4);
         if (moved) shown++;
-        SDL_FRect dst = picture(r);
         SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
         SDL_RenderClear(r);
         SDL_RenderCopyF(r, t, 0, &dst);

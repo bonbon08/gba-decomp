@@ -158,12 +158,14 @@ static int run(int argc, char **given) {
     u32 frames = 0, every = 0, hash_every = 0;
     const char *file = 0, *shots = 0, *learn = 0, *wav = 0, *dump = 0, *from = 0, *to = 0, *sav = 0;
     int random = 0, stats = 0;
+    u32 draw = 0;
     for (int i = 1; i < argc; i++) {
 #define ARG(x) (!strcmp(argv[i], x) && i + 1 < argc)
         if (ARG("--frames")) frames = atoi(argv[++i]);
         else if (ARG("--shots")) shots = argv[++i];
         else if (ARG("--every")) every = atoi(argv[++i]);
         else if (ARG("--hash")) hash_every = atoi(argv[++i]);
+        else if (ARG("--draw")) draw = atoi(argv[++i]);
         else if (ARG("--input")) { window_scripted = 1; if (!script_load(argv[++i])) { perror(argv[i]); return 1; } }
         else if (ARG("--random")) { dice = atoi(argv[++i]); random = 1; }
         else if (ARG("--learn")) learn = argv[++i];
@@ -279,6 +281,13 @@ static int run(int argc, char **given) {
         int got;
         while ((got = audio_take(buf, 4096))) if (w) { fwrite(buf, 4, got, w); bytes += got * 4; }
         if (shots && every && (m.frame - start) % every == 0) shot(shots, m.frame);
+        if (draw) {                             /* Bild fertig rechnen wie im Fenster, zum Messen und Vergleichen */
+            static u64 sum = FNV;
+            u32 *px;
+            int w, h;
+            video_image(&px, &w, &h);
+            if (m.frame % draw == 0) printf("Bild %u %016llx\n", m.frame, (unsigned long long)(sum = fnv(px, (size_t)w * h * 4, sum)));
+        }
         if (hash_every && m.frame % hash_every == 0) printf("%u %016llx\n", m.frame, (unsigned long long)hash_all());
         if (m.crashed) break;
     }
