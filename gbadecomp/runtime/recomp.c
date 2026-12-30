@@ -2,10 +2,14 @@
 #include <stdlib.h>
 #include "cpu.h"
 #include "recomp.h"
+void gpio_show(void);
 enum { UNKNOWN, VALID, STALE };
 int use_translated = 1;
 u64 n_interp, n_native, t_interp, t_idle;
 u32 *interp_count;                      /* --stats, je Halbwort: Modul, dahinter IWRAM und EWRAM */
+static Chunk *all;                      /* eingebaute Stuecke und dazugelernte */
+static Entry *enter;
+static int n_all, n_enter;
 static u8 *state;
 static i32 *next;                       /* Einsprung + 1; mehrere Fassungen je Adresse sind verkettet */
 static i32 *rom_page[8192], first_iw[0x4000], first_ew[0x20000];
@@ -26,25 +30,51 @@ static i32 *slot(u32 a, int make) {
 }
 static int page_of(u32 a) { return a >> 24 == 3 ? (a & 0x7FFF) >> 8 : 128 + ((a & 0x3FFFF) >> 8); }
 static u8 *mark(u32 a) { return a >> 24 == 3 ? &code_iw[(a & 0x7FFF) >> 1] : &code_ew[(a & 0x3FFFF) >> 1]; }
-static const u8 *ram_at(u32 a) { return a >> 24 == 3 ? m.iwram + (a & 0x7FFF) : m.ewram + (a & 0x3FFFF); }
+static const u8 *ram_here(u32 a) { return a >> 24 == 3 ? m.iwram + (a & 0x7FFF) : m.ewram + (a & 0x3FFFF); }
 
+int recomp_add(const Chunk *c, int nc, const Entry *e, int ne) {
+    for (int i = 0; i < ne; i++) if ((int)e[i].chunk >= nc) return 0;
+    all = realloc(all, (n_all + nc + 1) * sizeof *all);
+    enter = realloc(enter, (n_enter + ne + 1) * sizeof *enter);
+    memcpy(all + n_all, c, nc * sizeof *c);
+    for (int i = 0; i < ne; i++) enter[n_enter + i] = (Entry){e[i].addr, e[i].chunk + n_all, e[i].at};
+    n_all += nc; n_enter += ne;
+    return 1;
+}
 void recomp_init(void) {
     int refs = 0, n = 0;
-    state = calloc(n_chunks + 1, 1);
-    next = calloc(n_entries + 1, sizeof *next);
-    for (int i = n_entries - 1; i >= 0; i--) { i32 *s = slot(entries[i].addr & ~1u, 1); next[i] = *s; *s = i + 1; }
-    for (int i = 0; i < n_chunks; i++) if (chunks[i].bytes) refs += page_of(chunks[i].end - 1) - page_of(chunks[i].start) + 1;
+    if (!all) recomp_add(chunks, n_chunks, entries, n_entries);
+    free(state); free(next); free(page_list);
+    memset(first_iw, 0, sizeof first_iw); memset(first_ew, 0, sizeof first_ew); memset(page_first, 0, sizeof page_first);
+    for (int i = 0; i < 8192; i++) if (rom_page[i]) memset(rom_page[i], 0, 2048 * 4);
+    state = calloc(n_all + 1, 1);
+    next = calloc(n_enter + 1, sizeof *next);
+    for (int i = n_enter - 1; i >= 0; i--) { i32 *s = slot(enter[i].addr & ~1u, 1); next[i] = *s; *s = i + 1; }
+    for (int i = 0; i < n_all; i++) if (all[i].bytes) refs += page_of(all[i].end - 1) - page_of(all[i].start) + 1;
     page_list = calloc(refs + 1, sizeof *page_list);
-    for (int i = 0; i < n_chunks; i++) {
-        if (!chunks[i].bytes) { state[i] = VALID; continue; }
-        for (u32 a = chunks[i].start; a < chunks[i].end; a += 2) *mark(a) |= 1;
-        for (int p = page_of(chunks[i].start); p <= page_of(chunks[i].end - 1); p++) { page_list[++n].chunk = i; page_list[n].next = page_first[p]; page_first[p] = n; }
+    for (int i = 0; i < n_all; i++) {
+        if (!all[i].bytes) { state[i] = VALID; continue; }
+        for (u32 a = all[i].start; a < all[i].end; a += 2) *mark(a) |= 1;
+        for (int p = page_of(all[i].start); p <= page_of(all[i].end - 1); p++) { page_list[++n].chunk = i; page_list[n].next = page_first[p]; page_first[p] = n; }
     }
 }
-void recomp_flush(void) { for (int i = 0; i < n_chunks; i++) if (chunks[i].bytes) state[i] = UNKNOWN; }
+/* Was das Programm schon enthaelt, fuer nachbau.py: Einspruenge ins Modul */
+int recomp_describe(const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    for (int i = 0; i < n_entries; i++) if (entries[i].addr >> 25 == 4) fwrite(&entries[i].addr, 4, 1, f);
+    return !fclose(f);
+}
+static int rom_changed;
+void recomp_rom_changed(u32 a, u32 n) {
+    enum { REACH = 4096 + 8 };          /* so weit liegen Konstanten hoechstens vom Befehl, der sie laedt */
+    rom_changed = 1;
+    for (int i = 0; i < n_all; i++) if (!all[i].bytes && all[i].start < a + n + REACH && all[i].end + REACH > a) state[i] = STALE;
+}
+void recomp_flush(void) { for (int i = 0; i < n_all; i++) if (all[i].bytes) state[i] = UNKNOWN; }
 static int check(int i) {
-    const Chunk *k = &chunks[i];
-    return state[i] = memcmp(ram_at(k->start), k->bytes, k->end - k->start) ? STALE : VALID;
+    const Chunk *k = &all[i];
+    return state[i] = memcmp(ram_here(k->start), k->bytes, k->end - k->start) ? STALE : VALID;
 }
 
 /* --- Protokoll: Einspruenge ohne Uebersetzung; aus dem RAM dazu die Umgebung, denn dort wechselt der Code --- */
@@ -52,17 +82,19 @@ typedef struct { u32 pc, base, len; } Image;
 static u8 *seen_rom, *seen_ram;         /* je Halbwort; Bit 0 ARM, Bit 1 Thumb; seen_ram: dahinter Zahl der Fassungen */
 static FILE *images;
 static u32 ram_index(u32 a) { return a >> 24 == 3 ? (a & 0x7FFF) >> 1 : 0x4000 + ((a & 0x3FFFF) >> 1); }
+int trace_count, trace_most = 96 << 20;
 void trace_start(void) { seen_rom = calloc(0x1000000, 1); seen_ram = calloc(0x24000, 1); images = tmpfile(); }
 static void trace(Cpu *c) {
     u32 a = c->pc, bit = 1u << c->t;
-    if (a >> 25 == 4) { seen_rom[(a & 0x1FFFFFF) >> 1] |= bit; return; }
+    if (a >> 25 == 4) { u8 *s = &seen_rom[(a & 0x1FFFFFF) >> 1]; if (!(*s & bit) && !rom_changed) { *s |= bit; trace_count++; } return; }
     if (a >> 24 != 2 && a >> 24 != 3) return;
     u8 *s = &seen_ram[ram_index(a)];
-    if (*s & bit || *s >> 2 >= 24 || !images || ftell(images) > 96 << 20) return;
+    if (*s & bit || *s >> 2 >= 24 || !images || ftell(images) > trace_most) return;
     *s = (*s | bit) + 4;
+    trace_count++;
     u32 lo = a >> 24 << 24, hi = lo + (a >> 24 == 3 ? 0x8000 : 0x40000), at = lo | (a & (hi - lo - 1)), from = at - lo > 0x400 ? (at - 0x400) & ~3u : lo, to = at + 0xC00 < hi ? at + 0xC00 : hi;
     Image h = {at | c->t, from, to - from};
-    fwrite(&h, sizeof h, 1, images); fwrite(ram_at(from), h.len, 1, images);
+    fwrite(&h, sizeof h, 1, images); fwrite(ram_here(from), h.len, 1, images);
 }
 int trace_save(const char *path) {
     FILE *f = fopen(path, "w");
@@ -78,6 +110,7 @@ int trace_save(const char *path) {
         size_t n;
         rewind(images);
         while (o && (n = fread(buf, 1, sizeof buf, images))) fwrite(buf, 1, n, o);
+        fseek(images, 0, SEEK_END);
         if (!o || fclose(o)) return 0;
     }
     return !fclose(f);
@@ -93,7 +126,7 @@ void code_written(u32 a, u32 n) {
             if (seen_ram) for (u32 j = from; j <= i; j++) seen_ram[j] &= ~3;
         }
         if (*k & 1) for (i32 l = page_first[page_of(b)]; l; l = page_list[l].next) {
-            const Chunk *q = &chunks[page_list[l].chunk];
+            const Chunk *q = &all[page_list[l].chunk];
             if (b >= q->start && b < q->end) state[page_list[l].chunk] = UNKNOWN;
         }
     }
@@ -136,11 +169,11 @@ void run_frame(void) {
         if (LIKELY(use_translated)) {
             i32 *s = slot(pc, 0), e = s ? *s : 0;
             for (u32 want = pc | c->t; e; e = next[e - 1]) {
-                const Entry *q = &entries[e - 1];
+                const Entry *q = &enter[e - 1];
                 if ((q->addr & 0x1FFFFFF) != (want & 0x1FFFFFF)) continue;
                 if (state[q->chunk] == VALID || (state[q->chunk] == UNKNOWN && check(q->chunk) == VALID)) break;
             }
-            if (e) { n_native++; chunks[entries[e - 1].chunk].fn(c, entries[e - 1].at); continue; }
+            if (e) { n_native++; all[enter[e - 1].chunk].fn(c, enter[e - 1].at); continue; }
         }
         if (UNLIKELY(!(0x3F6C >> (pc >> 24) & 1) || pc >> 28)) {
             fprintf(stderr, "Sprung ins Leere nach %08x\n", pc);
@@ -149,6 +182,36 @@ void run_frame(void) {
         if (seen_rom) trace(c);
         interpret(c);
     }
+}
+/* --verify N: jedes N-te Bild zweimal, einmal uebersetzt und einmal mit dem Interpreter */
+int verify_every;
+static u32 n_verified, n_wrong;
+static Machine before, after;
+static void plain(Machine *k) { k->cpu.jumped = k->cpu.fall = k->cpu.fs = k->cpu.fj = k->cpu.lit = k->cpu.rom = 0; }
+void run_frame_verified(void) {
+    static u32 n;
+    if (!verify_every || n++ % verify_every) { run_frame(); return; }
+    u32 spot = ~0u;
+    u64 keep[4] = {n_interp, n_native, t_interp, t_idle};
+    audio_undo(&spot);
+    before = m;
+    use_translated = 0;
+    run_frame();
+    after = m;
+    m = before;
+    use_translated = 1;
+    n_interp = keep[0]; n_native = keep[1]; t_interp = keep[2]; t_idle = keep[3];
+    audio_undo(&spot);
+    costs_update(); recomp_flush(); gpio_show();
+    run_frame();
+    before = m;
+    plain(&before); plain(&after);
+    n_verified++;
+    if (memcmp(&before, &after, sizeof m)) { if (!n_wrong++) fprintf(stderr, "Bild %u weicht ab\n", m.frame); }
+}
+int verify_result(void) {
+    if (verify_every) printf("Geprueft: %u Bilder, %u Abweichungen\n", n_verified, n_wrong);
+    return !n_wrong;
 }
 void stats_print(void) {
     for (int k = 0; interp_count && k < 25; k++) {

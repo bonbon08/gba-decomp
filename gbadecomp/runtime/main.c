@@ -1,16 +1,54 @@
 /* Startprogramm: mit Fenster oder ohne zum Messen und Pruefen */
+#include <ctype.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 #include "recomp.h"
+#include "learn.h"
+#include "mods.h"
+#include "net.h"
+#include "pack.h"
+#include "profile.h"
 #include "video.h"
 int window_main(const char *title);
-void settings_load(void);
+int start_menu, keep_learning, window_scripted;
+char **self_args;                       /* fuer den Neustart mit anderen Mods */
+const char *demo_state, *demo_input, *ui_script;
+extern int fire_rate;
 
 FILE *res_open(const char *path, const char *mode) {
     if (strncmp(path, "@/", 2)) return fopen(path, mode);
     for (const Embedded *e = embedded; e->name; e++) if (!strcmp(e->name, path)) return fmemopen((void *)e->data, e->end - e->data, "rb");
     return 0;
+}
+u8 *res_read(const char *path, size_t *n) {
+    FILE *f = res_open(path, "rb");
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    rewind(f);
+    u8 *d = size >= 0 ? malloc(size + 1) : 0;
+    if (d && fread(d, 1, size, f) != (size_t)size) { free(d); d = 0; }
+    fclose(f);
+    *n = size;
+    return d;
+}
+/* Name aus dem Profil, sonst der Titel im Kopf des Moduls */
+void rom_title(char *out, int max) {
+    if (*game.name) { snprintf(out, max, "%s", game.name); return; }
+    int n = 0;
+    for (; n < 12 && n < max - 1 && isprint(rom[0xA0 + n]); n++) out[n] = rom[0xA0 + n];
+    while (n && out[n - 1] == ' ') n--;
+    out[n] = 0;
+}
+void game_frame(u16 keys) {
+    profile_frame();
+    m.keys = keys | auto_keys;
+    mods_frame();
+    keys_update();
+    run_frame_verified();
 }
 const char *data_dir(void) {
     static char dir[1000];
@@ -59,6 +97,43 @@ static void random_keys(u32 frame) {
     until = frame + (m.keys ? m.keys & 0xF0 ? 10 + roll(50) : 4 + roll(8) : 4 + roll(20));
 }
 
+/* Ohne Fenster im Netz spielen, zum Pruefen: das Eingabeskript wirkt als eigene Tasten */
+static int net_run(int guests, const char *join, u32 frames, int turns, int from_here) {
+    struct timespec nap = {0, 1000000};
+    if (!(join ? net_join(join) : net_host())) { fprintf(stderr, "Netz: %s\n", net_message()); return 1; }
+    for (u32 wait = 0; net_state != NET_PLAYING; wait++) {
+        net_poll();
+        const char *s = net_message();
+        if (net_state == NET_OFF || wait > 60000) { fprintf(stderr, "Netz: %s\n", s ? s : "niemand da"); return 1; }
+        if (net_state == NET_HOSTING && net_players() > guests) net_start((NetRules){.turns = turns}, from_here);
+        nanosleep(&nap, 0);
+    }
+    static i16 drop[4096 * 2];
+    u16 own = 0;
+    u32 last = ~0u, steps = 0;                  /* nach einem Abgleich zaehlt net_frame wieder ab 0 */
+    for (u32 idle = 0; net_frame() < frames && idle < 20000; ) {
+        net_poll();
+        if (net_state != NET_PLAYING) { const char *s = net_message(); fprintf(stderr, "Netz: %s\n", s ? s : "Ende"); return 1; }
+        if (net_frame() != last) { u16 now = m.keys; m.keys = own; script_step(steps++); own = m.keys; m.keys = now; net_keys(own); last = net_frame(); }
+        if (net_advance()) { idle = 0; audio_take(drop, 4096); } else { idle++; nanosleep(&nap, 0); }
+    }
+    printf("Netz: Platz %d von %d, Bild %u, Verzoegerung %d, Abgleiche %d, Speicher %016llx\n", net_seat, net_players(), net_frame(), net_delay(), net_resyncs,
+           (unsigned long long)fnv(m.ewram, sizeof m.ewram, fnv(m.iwram, sizeof m.iwram, FNV)));
+    fflush(stdout);
+    for (int i = 0; i < 500 && net_state == NET_PLAYING; i++) { net_poll(); nanosleep(&nap, 0); }        /* die anderen brauchen die letzten Bilder noch */
+    net_leave();
+    save_flush();
+    return 0;
+}
+/* Ohne Angabe gestartet, etwa per Doppelklick: das Modul, das neben dem Programm liegt */
+static const char *own_game(void) {
+    static char p[1100];
+    ssize_t n = readlink("/proc/self/exe", p, sizeof p - 5);
+    if (n <= 0) return 0;
+    strcpy(p + n, ".gba");
+    return access(p, R_OK) ? 0 : p;
+}
+
 int main(int argc, char **given) {
     int n = 0;
     while (embedded_args[n]) n++;
@@ -67,18 +142,19 @@ int main(int argc, char **given) {
     for (int i = 0; i < n; i++) argv[1 + i] = (char *)embedded_args[i];     /* eigene Angaben ueberstimmen eingebaute */
     for (int i = 1; i < argc; i++) argv[n + i] = given[i];
     argc += n;
+    self_args = given;
+    const char *with[MODS], *save_out = 0, *save_in = 0, *install = 0, *join = 0, *dump_gfx = 0;
+    int n_with = 0, use_mods = 1, play = 0, no_learn = 0, guests = 0, turns = 0;
     u32 frames = 0, every = 0, hash_every = 0;
     const char *file = 0, *shots = 0, *learn = 0, *wav = 0, *dump = 0, *from = 0, *to = 0, *sav = 0;
     int random = 0, stats = 0;
-    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--frames")) frames = 1;
-    if (!frames) settings_load();
     for (int i = 1; i < argc; i++) {
 #define ARG(x) (!strcmp(argv[i], x) && i + 1 < argc)
         if (ARG("--frames")) frames = atoi(argv[++i]);
         else if (ARG("--shots")) shots = argv[++i];
         else if (ARG("--every")) every = atoi(argv[++i]);
         else if (ARG("--hash")) hash_every = atoi(argv[++i]);
-        else if (ARG("--input")) { if (!script_load(argv[++i])) { perror(argv[i]); return 1; } }
+        else if (ARG("--input")) { window_scripted = 1; if (!script_load(argv[++i])) { perror(argv[i]); return 1; } }
         else if (ARG("--random")) { dice = atoi(argv[++i]); random = 1; }
         else if (ARG("--learn")) learn = argv[++i];
         else if (ARG("--wav")) wav = argv[++i];
@@ -89,7 +165,29 @@ int main(int argc, char **given) {
         else if (ARG("--save-state")) to = argv[++i];
         else if (ARG("--save")) sav = argv[++i];
         else if (ARG("--hd")) hd = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--smooth")) smooth = 1;
+        else if (ARG("--mod")) { if (n_with == MODS) return 2; with[n_with++] = argv[++i]; }
+        else if (!strcmp(argv[i], "--no-mods")) use_mods = 0;
+        else if (ARG("--install-mod")) install = argv[++i];
+        else if (ARG("--export-saves")) save_out = argv[++i];
+        else if (ARG("--import-saves")) save_in = argv[++i];
+        else if (ARG("--autofire")) fire_rate = atoi(argv[++i]);
+        else if (ARG("--profile")) { if (!profile_load(argv[++i])) { fprintf(stderr, "Profil %s nicht lesbar\n", argv[i]); return 1; } }
+        else if (ARG("--pack")) { if (!pack_load(argv[++i])) { fprintf(stderr, "Grafikpaket %s nicht lesbar\n", argv[i]); return 1; } }
+        else if (ARG("--dump-gfx")) pack_dump(dump_gfx = argv[++i]);
+        else if (ARG("--demo-state")) demo_state = argv[++i];
+        else if (ARG("--demo-input")) demo_input = argv[++i];
+        else if (ARG("--keys")) ui_script = argv[++i];
+        else if (ARG("--net-host")) guests = atoi(argv[++i]);
+        else if (ARG("--net-join")) join = argv[++i];
+        else if (ARG("--net-port")) net_port = atoi(argv[++i]);
+        else if (ARG("--net-turns")) turns = atoi(argv[++i]);
+        else if (ARG("--verify")) verify_every = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--play")) play = 1;
+        else if (!strcmp(argv[i], "--no-learn")) no_learn = 1;
+        else if (!strcmp(argv[i], "--keep-learning")) keep_learning = 1;
+        else if (ARG("--aa")) { smooth = atoi(argv[++i]); if (smooth < 0 || smooth > 16 || smooth & (smooth - 1) || smooth == 1) { fprintf(stderr, "--aa: 0, 2, 4, 8 oder 16\n"); return 2; } }
+        else if (!strcmp(argv[i], "--blend")) blend = 1;
+        else if (!strcmp(argv[i], "--smooth")) smooth = 4;
         else if (!strcmp(argv[i], "--lcd")) lcd = 1;
         else if (!strcmp(argv[i], "--raster")) raster = 1;
         else if (!strcmp(argv[i], "--interp")) use_translated = 0;
@@ -98,27 +196,52 @@ int main(int argc, char **given) {
         else file = argv[i];
     }
     if (hd < 1 || hd > MAX_HD) hd = 1;
-    if (smooth && hd < 2) hd = 4;
+    if ((smooth || raster || blend) && hd < 2) hd = 4;
+    if (!file) file = own_game();
     if (!file) { fprintf(stderr, "Aufruf: %s spiel.gba [Optionen]\n", argv[0]); return 2; }
     if (!rom_load(file)) { fprintf(stderr, "%s: nicht lesbar oder kein GBA-Modul\n", file); return 1; }
     fixed_clock = frames != 0;
     save_detect();
     char path[1200];
     if (sav) save_open(sav);
-    else if (!frames && data_dir()) { snprintf(path, sizeof path, "%s/%016llx.sav", data_dir(), (unsigned long long)rom_id()); save_open(path); }
+    else if ((!frames || save_out || save_in) && data_dir()) { snprintf(path, sizeof path, "%s/%016llx.sav", data_dir(), (unsigned long long)rom_id()); save_open(path); }
+    if (save_out || save_in || install) {
+        char what[200] = "";
+        const char *err = save_out ? saves_export(save_out) : save_in ? saves_import(save_in, what, sizeof what) : mod_install(install, what, sizeof what);
+        if (err) { fprintf(stderr, "%s: %s\n", save_out ? save_out : save_in ? save_in : install, err); return 1; }
+        printf(save_out ? "Spielstände gespeichert: %s\n" : save_in ? "Eingespielt: %s\n" : "Mod eingerichtet und eingeschaltet: %s\n", save_out ? save_out : what);
+        return 0;
+    }
     if (stats) interp_count = calloc(0x1024000, 4);
+    if (verify_every && !use_translated) verify_every = 0;
     recomp_init();
+    for (int i = 0; i < n_with; i++) { const char *err = mod_load(with[i]); if (err) { fprintf(stderr, "Mod %s: %s\n", with[i], err); return 1; } }
+    if (!frames && use_mods && !n_with && !learn) mods_load();
     machine_reset();
     if (learn) trace_start();
+    if (keep_learning && frames) {              /* ohne Fenster, zum Pruefen */
+        char text[300] = "";
+        if (learn_needed() && learn_build()) { while (learn_poll(text, sizeof text)) nanosleep(&(struct timespec){0, 10000000}, 0); printf("Gelerntes: %s\n", text); }
+        learn_load();
+        learn_begin();
+    }
     if (from && !state_load(from)) { fprintf(stderr, "Speicherstand %s passt nicht\n", from); return 1; }
+    if (guests || join) {
+        audio_on = 0;
+        if (!frames) { fprintf(stderr, "--net-host und --net-join brauchen --frames; im Fenster geht es ueber das Startmenue\n"); return 2; }
+        return net_run(guests, join, frames, turns, from != 0);
+    }
     audio_on = !frames || wav;
     if (!frames) {
-        char title[13] = "";
-        memcpy(title, rom + 0xA0, 12);
-        int r = window_main(title[0] ? title : "GBA");
+        char title[80];
+        rom_title(title, sizeof title);
+        start_menu = !(play || learn || from || window_scripted || dump_gfx || recording());
+        keep_learning = !no_learn && !learn && use_translated && n_chunks;
+        int r = window_main(*title ? title : "GBA");
         if (learn && !trace_save(learn)) { perror(learn); return 1; }
         save_flush();
         script_end(m.frame);
+        if (!pack_dump_save()) { perror(dump_gfx); return 1; }
         return r;
     }
     FILE *w = 0;
@@ -128,8 +251,9 @@ int main(int argc, char **given) {
         if (random) random_keys(m.frame);
         script_step(m.frame);
         script_note(m.frame);
-        keys_update();
-        run_frame();
+        u16 own = m.keys;
+        game_frame(own);
+        m.keys = own;
         static i16 buf[4096 * 2];
         int got;
         while ((got = audio_take(buf, 4096))) if (w) { fwrite(buf, 4, got, w); bytes += got * 4; }
@@ -145,6 +269,8 @@ int main(int argc, char **given) {
         fclose(f);
     }
     if (learn && !trace_save(learn)) { perror(learn); return 1; }
+    if (keep_learning) learn_save();
+    if (!pack_dump_save()) { perror(dump_gfx); return 1; }
     if (to && !state_save(to)) { perror(to); return 1; }
     save_flush();
     script_end(m.frame);
@@ -152,5 +278,6 @@ int main(int argc, char **given) {
     double busy = (double)(m.frame - start) * FRAME_CYCLES - t_idle;
     printf("%u Bilder, PC %08x%s, Interpreter %.3f %% der Rechenzeit (%llu Befehle), uebersetzt %llu Aufrufe\n", m.frame, m.cpu.pc, m.crashed ? " (ABGESTUERZT)" : "",
            busy > 0 ? 100 * t_interp / busy : 0, (unsigned long long)n_interp, (unsigned long long)n_native);
-    return m.crashed ? 3 : 0;
+    int same = verify_result();
+    return m.crashed ? 3 : !same;
 }

@@ -1,10 +1,11 @@
 /* Spielstandspeicher (SRAM, Flash, EEPROM) und Echtzeituhr */
+#define _GNU_SOURCE
 #include <stdlib.h>
 #include <time.h>
 #include "gba.h"
 static char file[1200];
 static u16 gpio_rom[3];
-static int has_rtc;
+static int has_rtc, mine = 1;
 static u64 id;                  /* einmal beim Laden berechnet: die Uhr veraendert spaeter Bytes im Modulbereich */
 int fixed_clock;                /* Messlaeufe: immer dieselbe Startzeit */
 
@@ -16,7 +17,13 @@ void save_detect(void) {
     has_rtc = find("SIIRTC_V");
     memset(m.save, 0xFF, sizeof m.save);
     memcpy(gpio_rom, rom + 0xC4, 6);
-    m.clock_base = fixed_clock ? 1767265200 : (i64)time(0);
+    m.clock_base = 0;
+    clock_now();
+}
+/* Ortszeit, damit im Netzwerkspiel alle dieselbe Uhr sehen */
+void clock_now(void) {
+    time_t t = time(0);
+    m.clock_base = fixed_clock ? 1767265200 : t + localtime(&t)->tm_gmtoff - (i64)(m.frame * (u64)FRAME_CYCLES / CLOCK);
 }
 u64 rom_id(void) { return id; }
 static u32 save_size(void) { return m.save_type == SAVE_FLASH128 ? 0x20000 : m.save_type == SAVE_FLASH64 ? 0x10000 : m.save_type == SAVE_SRAM ? 0x8000 : m.save_type == SAVE_EEPROM ? m.ee_bits == 6 ? 512 : 8192 : 0; }
@@ -29,13 +36,35 @@ void save_open(const char *path) {
     if (m.save_type == SAVE_EEPROM && n) m.ee_bits = n <= 512 ? 6 : 14;
 }
 void save_flush(void) {
-    if (!m.save_dirty || !file[0] || !save_size()) return;
+    if (!mine || !m.save_dirty || !file[0] || !save_size()) return;
     char tmp[1210];
     snprintf(tmp, sizeof tmp, "%s.neu", file);
     FILE *f = fopen(tmp, "wb");
     if (!f) { perror(tmp); return; }
     int ok = fwrite(m.save, 1, save_size(), f) == save_size();
     if (fclose(f) || !ok || rename(tmp, file)) perror(file); else m.save_dirty = 0;
+}
+void save_mine(int on) {
+    char p[1200];
+    if (!on) { save_flush(); mine = 0; return; }
+    if (mine) return;
+    mine = 1;
+    memset(m.save, 0xFF, sizeof m.save);
+    m.save_dirty = 0;
+    snprintf(p, sizeof p, "%s", file);
+    if (*p) save_open(p);
+}
+void save_keep_old(void) {
+    char p[1210];
+    save_flush();
+    FILE *f = file[0] ? fopen(file, "rb") : 0;
+    if (!f) return;
+    fclose(f);
+    snprintf(p, sizeof p, "%s.vorher", file);
+    f = fopen(p, "wb");
+    if (!f) { perror(p); return; }
+    if (fwrite(m.save, 1, save_size(), f) != save_size()) perror(p);
+    fclose(f);
 }
 u32 save_read(u32 a) {
     a &= 0xFFFF;
@@ -110,7 +139,7 @@ static void rtc_command(void) {
     if (!what) m.rtc_ctl = 0;
     if (!(m.rtc_cmd & 1)) return;
     time_t t = m.clock_base + m.frame * (u64)FRAME_CYCLES / CLOCK;
-    struct tm *l = fixed_clock ? gmtime(&t) : localtime(&t);
+    struct tm *l = gmtime(&t);
     u8 now[7] = {bcd(l->tm_year % 100), bcd(l->tm_mon + 1), bcd(l->tm_mday), l->tm_wday, bcd(l->tm_hour), bcd(l->tm_min), bcd(l->tm_sec)};
     if (what == 1) m.rtc_buf[0] = 0x40 | m.rtc_ctl;
     else if (what == 2) memcpy(m.rtc_buf, now, 7);

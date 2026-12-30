@@ -5,7 +5,8 @@ gbadecomp info spiel.gba                                   # Kopf, Speicherart, 
 gbadecomp gfx spiel.gba -o grafik                          # gepackte Grafik als PNG
 gbadecomp snapshot spiel.gba -o bild --frames 2000         # Ebenen, Figuren, Kacheln des laufenden Spiels
 gbadecomp sound spiel.gba -o klang                         # MIDI und Samples
-gbadecomp record spiel.gba -o ton.wav --frames 3600        # Ton mitschneiden
+gbadecomp record spiel.gba -o ton.wav --frames 3600        # Ton mitschneiden, mit --stems je Kanal eine Datei
+gbadecomp view spiel.gba -o grafik.html                    # ungepackte Grafik im Browser suchen
 gbadecomp disasm spiel.gba -o spiel.s                      # Listing, mit --learned samt Gelerntem
 gbadecomp decompile spiel.gba -o spiel.c --only 08001234   # Pseudo-C über Ghidra
 ```

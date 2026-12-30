@@ -6,10 +6,12 @@ Zerlegt Module des Game Boy Advance und übersetzt Spiele vom ARM7TDMI in native
 [amiga-decomp](https://github.com/bonbon08/amiga-decomp) und [c64-decomp](https://github.com/bonbon08/c64-decomp).
 
 - **Übersetzen:** ARM- und Thumb-Code wird zu C und läuft mit einer eigenen GBA-Laufzeit. Übersetzung und Interpreter arbeiten taktgleich und lassen sich gegeneinander prüfen.
-- **Auffrischen:** gedrehte und gezoomte Ebenen und Figuren in bis zu achtfacher Auflösung, Kantenglättung, LCD-Farben, Bildpunktraster.
-- **Spielen:** Einstellungsmenü, Controller, frei belegbare Tasten, Speicherplätze, Schnelllauf. Spielstände als gewöhnliche `.sav`.
+- **Auffrischen:** gedrehte und gezoomte Ebenen und Figuren in bis zu achtfacher Auflösung, geglättete Kanten und Farbverläufe, eigene Grafikpakete.
+- **Spielen:** Startmenü, Controller, frei belegbare Tasten, Dauerfeuer, Speicherplätze, Schnelllauf, Mods, Umzug von Spielständen. Zu zweit bis viert gemeinsam über das Netzwerk (kein Linkkabel).
+- **Weiterlernen:** Was beim Spielen neu auftaucht, übersetzt das fertige Programm beim nächsten Start selbst.
 - **Zerlegen:** gepackte Grafik als PNG, Ebenen und Figuren aus dem laufenden Spiel, Assembler-Listing, Pseudo-C über Ghidra.
-- **Musik und Klänge:** Lieder als MIDI und Samples als WAV beim verbreiteten Nintendo-Soundtreiber, sonst Mitschnitt als WAV.
+- **Musik und Klänge:** Lieder als MIDI und Samples als WAV beim verbreiteten Nintendo-Soundtreiber, sonst Mitschnitt als WAV, auch je Kanal.
+- **Oberfläche:** alles auch per Maus mit `gbadecomp gui`.
 
 Ein BIOS-Abbild ist **nicht** nötig.
 
@@ -28,7 +30,7 @@ python3 -m venv .venv
 
 ```sh
 gbadecomp port spiel.gba -o out/port/spiel --play                 # spielen; dabei wird gelernt, danach übersetzt
-out/port/spiel/spiel out/port/spiel/spiel.gba --hd 4 --smooth     # übersetztes Spiel starten, F12 = Einstellungen
+out/port/spiel/spiel out/port/spiel/spiel.gba --hd 4 --aa 8     # übersetztes Spiel starten, F12 = Einstellungen
 gbadecomp bundle spiel.gba --learned out/port/spiel -o spiel      # alles in eine Datei packen
 ```
 
@@ -40,6 +42,9 @@ Was trotzdem fehlt, führt der Interpreter aus.
 | Seite | Inhalt |
 |---|---|
 | [Spiele nach C übersetzen](docs/GAMES.md) | Übersetzer, Bedienung, Tasten, Optionen, Eingabeskripte |
+| [Bild auffrischen](docs/REMASTER.md) | Auflösung, Glättung, Grafikpakete, Profile |
+| [Mods und Spielstände](docs/MODS.md) | benutzen, anlegen, auf andere Rechner mitnehmen |
+| [Grafische Oberfläche](docs/GUI.md) | `gbadecomp gui` |
 | [Module zerlegen](docs/ANALYSIS.md) | Grafik, Musik, Assembler, Pseudo-C |
 | [Getestet und Grenzen](docs/COMPATIBILITY.md) | was gemessen wurde, was fehlt |
 | [Mitmachen](CONTRIBUTING.md) | Fehlerberichte, Tests |

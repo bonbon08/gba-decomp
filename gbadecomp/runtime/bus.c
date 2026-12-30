@@ -148,6 +148,12 @@ void st32(Cpu *c, u32 a, u32 v) { COST(S32); wr32(a, v); }
 void st16(Cpu *c, u32 a, u32 v) { COST(S16); wr16(a, v); }
 void st8(Cpu *c, u32 a, u32 v) { COST(S16); wr8(a, v); }
 
+u8 *ram_at(u32 a, u32 n) {
+    u32 o = a & 0xFFFFFF;
+    if (a >> 24 == 2 && o + n <= sizeof m.ewram) return m.ewram + o;
+    if (a >> 24 == 3 && o + n <= sizeof m.iwram) return m.iwram + o;
+    return 0;
+}
 int rom_load(const char *path) {
     FILE *f = res_open(path, "rb");
     if (!f) return 0;

@@ -4,11 +4,12 @@ Fehlerberichte bitte mit Titel und Kennung aus `gbadecomp info`, der Befehlszeil
 **Keine ROMs, Spielstände mit Spieldaten, erzeugtes C oder herausgeholte Grafik anhängen.**
 
 ```sh
-.venv/bin/pip install -e '.[dev]'
+.venv/bin/pip install -e '.[dev,gui]'
 .venv/bin/pytest
 ```
 
-Die Tests bauen ihre Module selbst. Ist libmgba installiert, wird die CPU mit Zufallsprogrammen gegen mGBA verglichen, sonst fällt dieser Teil weg.
+Die Tests bauen ihre Module selbst. Ist libmgba installiert, wird die CPU mit Zufallsprogrammen gegen mGBA verglichen, sonst fällt dieser Teil weg; ebenso
+die Tests der Oberfläche ohne PySide6.
 
 Ob ein Spiel richtig übersetzt ist, zeigt der Vergleich der Prüfsummen über den gesamten Zustand:
 

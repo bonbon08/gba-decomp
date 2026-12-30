@@ -66,10 +66,11 @@ def _table(mem: Memory, jump: int, literals: list[int]) -> list[int]:
     return []
 
 
-def follow(f: Found, starts: list[int], guess: bool = False, limit: int = 1 << 30) -> set[int] | None:
+def follow(f: Found, starts: list[int], guess: bool = False, limit: int = 1 << 30, stop: set[int] = frozenset()) -> set[int] | None:
     """Nimmt alles auf, was von den Starts erreichbar ist, und liefert aufgerufene Funktionen.
 
-    guess: die Starts sind nur vermutet. Dann wird nichts uebernommen, sobald etwas Ungueltiges auftaucht."""
+    guess: die Starts sind nur vermutet. Dann wird nichts uebernommen, sobald etwas Ungueltiges auftaucht.
+    stop: schon anderswo uebersetzte Einspruenge, dort endet die Suche."""
     mem, insns = f.mem, {} if guess else f.insns
     leaders, literals, calls = set(), set(), set()
     work = [s for s in starts if mem.has(s & ~1)]
@@ -79,7 +80,7 @@ def follow(f: Found, starts: list[int], guess: bool = False, limit: int = 1 << 3
         recent: list[int] = []                              # zuletzt geladene Konstanten in diesem Lauf
         regs: dict[int, int] = {}
         while key not in insns:
-            if key in f.insns:
+            if key in f.insns or (key in stop and key not in f.leaders):
                 break
             t, a = key & 1, key & ~1
             kind, to, size = step(mem, key)

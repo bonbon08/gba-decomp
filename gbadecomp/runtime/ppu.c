@@ -1,5 +1,6 @@
 /* Bildaufbau zeilenweise. Gedrehte und gestreckte Ebenen und Figuren entstehen auf Wunsch in hoeherer Aufloesung. */
 #include "gba.h"
+#include "pack.h"
 #define IO(a) m.io[(a) >> 1]
 #define CLEAR 0x8000u
 #define MAXW (SCREEN_W * MAX_HD)
@@ -30,6 +31,20 @@ static void text_line(int n, int y, u16 *o) {
     int mh = (IO(0x4C) & 15) + 1;
     if (ctl & 64 && mh > 1) for (int x = 0; x < SCREEN_W; x++) o[x] = o[x - x % mh];
 }
+/* dieselbe Zeile in feiner Aufloesung, Teilzeile k; ersetzt Kacheln, zu denen das Paket ein Bild hat */
+static void pack_line(int n, int y, int k, int S, u16 *o) {
+    u32 ctl = IO(8 + 2 * n), size = ctl >> 14, chars = (ctl >> 2 & 3) << 14, map = (ctl >> 8 & 31) << 11, deep = ctl >> 7 & 1, sx = IO(0x10 + 4 * n) & 511;
+    if (ctl & 64 && IO(0x4C) & 255) return;                     /* Mosaik: so lassen */
+    u32 Y = (y + IO(0x12 + 4 * n)) & (size & 2 ? 511 : 255), row = map + (Y >> 3 & 31) * 64 + (Y >> 8 ? size == 3 ? 0x1000 : 0x800 : 0);
+    for (int x = -(int)(sx & 7); x < SCREEN_W; x += 8) {
+        u32 X = (x + sx) & (size & 1 ? 511 : 255), e = *(u16 *)(m.vram + ((row + (X >> 3 & 31) * 2 + (X >> 8 ? 0x800 : 0)) & 0xFFFF));
+        const Image *q = pack_tile(chars + (e & 1023) * (deep ? 64 : 32), deep, e >> 12);
+        if (!q) continue;
+        int v = (Y & 7) * S + k;
+        const u16 *p = q->px + (size_t)(e & 0x800 ? 8 * S - 1 - v : v) * 8 * S;
+        for (int i = 0; i < 8 * S; i++) if ((u32)(x * S + i) < (u32)(SCREEN_W * S)) o[x * S + i] = p[e & 0x400 ? 8 * S - 1 - i : i];
+    }
+}
 static void affine_line(int n, int y, int sub, int S, u16 *o) {
     u32 ctl = IO(8 + 2 * n), mode = IO(0) & 7, wrap = ctl >> 13 & 1, base = 0x20 + 16 * (n - 2), page = IO(0) & 16 ? 0xA000 : 0;
     i32 pa = (i16)IO(base), pb = (i16)IO(base + 2), pc = (i16)IO(base + 4), pd = (i16)IO(base + 6), X = m.ref[n - 2][0], Y = m.ref[n - 2][1];
@@ -45,6 +60,12 @@ static void affine_line(int n, int y, int sub, int S, u16 *o) {
             if (wrap) { u &= w - 1; v &= w - 1; }
             else if ((u32)u >= (u32)w || (u32)v >= (u32)w) { o[x] = CLEAR; continue; }
             u32 at = map - m.vram + (v >> 3) * (w >> 3) + (u >> 3);
+            const Image *q = pack_on && at < 0x10000 ? pack_tile(chars - m.vram + m.vram[at] * 64, 1, 0) : 0;
+            if (q && S == pack_scale) {
+                u32 fu = (X + pa * sx / S) & 0x7FF, fv = (Y + pc * sx / S) & 0x7FF;
+                o[x] = q->px[(fv * S >> 8) * 8 * S + (fu * S >> 8)];
+                continue;
+            }
             u32 c = at < 0x10000 ? chars[m.vram[at] * 64 + (v & 7) * 8 + (u & 7)] : 0;
             o[x] = c ? color(c) : CLEAR;
         } else if ((u32)u >= (u32)w || (u32)v >= (u32)h) o[x] = CLEAR;
@@ -86,26 +107,31 @@ static void obj_line(int y, int sub, int S) {
         if (aff) { const u16 *p = (u16 *)(m.oam + (a[1] >> 9 & 31) * 32); pa = (i16)p[3]; pb = (i16)p[7]; pc = (i16)p[11]; pd = (i16)p[15]; }
         if (mode >= 3 && tile < 512) continue;
         int from = x0 < 0 ? 0 : x0 * S, to = (x0 + bw) * S;
+        const Image *q = pack_on ? pack_object(found[j]) : 0;
+        if (S != pack_scale || mos) q = 0;
         if (to > W) to = W;
         for (int x = from; x < to; x++) {
-            int dx = x - x0 * S, u, v;
+            int dx = x - x0 * S, u, v, fu = 0, fv = 0;
             if (mh > 1) { dx = (x / S - x / S % mh - x0) * S; if (dx < 0) dx = 0; }
             if (aff) {
                 i32 cx = dx - bw * S / 2, cy = (row - bh / 2) * S + k;
                 u = ((pa * cx + pb * cy) / S + (w << 7)) >> 8; v = ((pc * cx + pd * cy) / S + (h << 7)) >> 8;
                 if (S == 1) { u = (pa * cx + pb * cy + (w << 7)) >> 8; v = (pc * cx + pd * cy + (h << 7)) >> 8; }
                 if ((u32)u >= (u32)w || (u32)v >= (u32)h) continue;
+                if (q) { fu = ((pa * cx + pb * cy) / S + (w << 7)) * S >> 8; fv = ((pc * cx + pd * cy) / S + (h << 7)) * S >> 8; }
             } else {
                 u = dx / S; v = row;
-                if (a[1] >> 12 & 1) u = w - 1 - u;
-                if (a[1] >> 13 & 1) v = h - 1 - v;
+                fu = dx; fv = v * S + k;
+                if (a[1] >> 12 & 1) u = w - 1 - u, fu = w * S - 1 - fu;
+                if (a[1] >> 13 & 1) v = h - 1 - v, fv = h * S - 1 - fv;
             }
             int t = one ? tile + (v >> 3) * (w >> 3 << deep) : (deep ? tile & ~1 : tile) + (v >> 3) * 32;
             u32 at = 0x10000 + (((t + (u >> 3 << deep)) & 1023) << 5) + (deep ? (v & 7) * 8 + (u & 7) : (v & 7) * 4 + ((u & 7) >> 1));
-            u32 c = deep ? m.vram[at] : m.vram[at] >> (u & 1) * 4 & 15;
+            u32 c = deep ? m.vram[at] : m.vram[at] >> (u & 1) * 4 & 15, dot = q ? q->px[(size_t)fv * w * S + fu] : 0;
+            if (q) c = !(dot & CLEAR);
             if (kind == 2) { if (c) obj_win[x] = 1; continue; }
             if (obj_at[x] && prio >= (obj_at[x] & 3)) continue;
-            if (c) { obj[x] = color(256 + (deep ? c : pal * 16 + c)); obj_at[x] = 8 | prio | (kind == 1) << 2; }
+            if (c) { obj[x] = q ? dot : color(256 + (deep ? c : pal * 16 + c)); obj_at[x] = 8 | prio | (kind == 1) << 2; }
             else if (obj_at[x]) obj_at[x] = (obj_at[x] & ~3) | prio;       /* wie das Original: auch leere Punkte aendern den Rang */
         }
     }
@@ -157,7 +183,7 @@ static void compose(u16 *out, int W, const u16 *const layer[4], u32 shown) {
 }
 static int line_hd = 1;         /* gilt fuer ein ganzes Bild */
 void ppu_line(int y) {
-    if (!y) line_hd = hd;
+    if (!y) line_hd = pack_scale ? pack_scale : hd;
     int S = line_hd, W = SCREEN_W * S;
     u16 *out = screen + (size_t)y * S * W;
     u32 d = IO(0), mode = d & 7;
@@ -165,7 +191,7 @@ void ppu_line(int y) {
     u32 shown = d >> 8 & 15 & has[mode], turned = shown & turns[mode];
     if (d & 0x80) for (int i = 0; i < W * S; i++) out[i] = 0x7FFF;
     else {
-        int fine = obj_find(y);                                  /* lohnt sich die feine Aufloesung in dieser Zeile? */
+        int fine = obj_find(y) || pack_scale;                                  /* lohnt sich die feine Aufloesung in dieser Zeile? */
         for (int n = 2; n < 4; n++) if (turned >> n & 1) {
             int b = 0x20 + 16 * (n - 2);
             if (IO(b) != 256 || IO(b + 2) || IO(b + 4) || (IO(b + 6) != 256 && mode > 2) || m.ref[n - 2][0] & 255 || m.ref[n - 2][1] & 255) fine = 1;
@@ -181,6 +207,11 @@ void ppu_line(int y) {
         }
         for (int k = 0; k < s; k++) {
             for (int n = 2; n < 4; n++) if (turned >> n & 1) affine_line(n, y, k, s, bg[n]);
+            if (pack_on) for (int n = 0; n < 4; n++) if ((shown & ~turned) >> n & 1) {
+                if (pack_scale) for (int x = 0; x < W; x++) bg[n][x] = flat[n][x / s];
+                pack_line(n, y, k, s, s == 1 && !pack_scale ? flat[n] : bg[n]);
+                if (pack_scale) layer[n] = bg[n];
+            }
             obj_line(y, k, s);
             windows(y, s);
             compose(out + (size_t)k * W, SCREEN_W * s, layer, shown);

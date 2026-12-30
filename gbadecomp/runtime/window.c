@@ -1,287 +1,358 @@
-/* Fenster, Ton, Tastatur, Controller und Einstellungsmenue ueber SDL 2 */
-#include <SDL.h>
+/* Fenster, Tonausgabe und Spielschleife (Aufbau wie in amiga-decomp) */
+#include <math.h>
 #include <stdlib.h>
-#include "font.h"
-#include "recomp.h"
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include "ui.h"
+#include "learn.h"
+#include "net.h"
+#include "profile.h"
+#include "pack.h"
 #include "video.h"
-static SDL_Window *win;
-static SDL_Renderer *ren;
-static SDL_Texture *tex, *font;
-static SDL_AudioDeviceID audio;
-static SDL_GameController *pads[4];
-static int menu, row, page, grab = -1, slot = 1, full, tex_w, tex_h, volume = 8, whole, quit, turbo;
-static char note[100], game[40];
-static u32 note_until;
-static const char *const key_names[10] = {"A", "B", "Select", "Start", "Rechts", "Links", "Hoch", "Runter", "R", "L"};
-static const int key_default[10] = {SDL_SCANCODE_X, SDL_SCANCODE_Z, SDL_SCANCODE_BACKSPACE, SDL_SCANCODE_RETURN, SDL_SCANCODE_RIGHT, SDL_SCANCODE_LEFT, SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_S, SDL_SCANCODE_A};
-static int keys[10];
+extern const char *demo_state, *demo_input, *ui_script;
+extern int start_menu, keep_learning, window_scripted;
+extern char **self_args;
 
-static void tell(const char *text) { snprintf(note, sizeof note, "%s", text); note_until = SDL_GetTicks() + 2500; }
-
-/* --- Einstellungen --- */
-static struct { const char *name; int *value, low, high; } options[] = {
-    {"aufloesung", &hd, 1, MAX_HD}, {"glaetten", &smooth, 0, 1}, {"lcd", &lcd, 0, 1}, {"raster", &raster, 0, 1}, {"vollbild", &full, 0, 1},
-    {"ganze_vielfache", &whole, 0, 1}, {"lautstaerke", &volume, 0, 10}, {"platz", &slot, 1, 9}};
-#define N_OPTIONS (int)(sizeof options / sizeof *options)
-static void settings_path(char *to, size_t n) { snprintf(to, n, "%s/einstellungen.txt", data_dir() ? data_dir() : "."); }
-void settings_load(void) {
-    char p[1200], name[40];
-    int v;
-    memcpy(keys, key_default, sizeof keys);
-    settings_path(p, sizeof p);
-    FILE *f = fopen(p, "r");
-    if (!f) return;
-    while (fscanf(f, "%39s %d", name, &v) == 2) {
-        for (int i = 0; i < N_OPTIONS; i++) if (!strcmp(name, options[i].name) && v >= options[i].low && v <= options[i].high) *options[i].value = v;
-        for (int i = 0; i < 10; i++) if (!strcmp(name, key_names[i]) && v > 0 && v < SDL_NUM_SCANCODES) keys[i] = v;
+static SDL_AudioDeviceID dev;
+static void audio_open(void) {
+    SDL_AudioSpec want = {.freq = RATE, .format = AUDIO_S16SYS, .channels = 2, .samples = 512};
+    if (dev) SDL_CloseAudioDevice(dev);
+    dev = SDL_OpenAudioDevice(*set.audio ? set.audio : 0, 0, &want, 0, 0);
+    if (!dev && *set.audio) {                 /* gespeichertes Geraet nicht da: Standardgeraet nehmen */
+        fprintf(stderr, "Ton: %s nicht verfuegbar, nehme das Standardgeraet\n", set.audio);
+        dev = SDL_OpenAudioDevice(0, 0, &want, 0, 0);
     }
-    fclose(f);
+    audio_ok = dev != 0;
+    if (!dev) fprintf(stderr, "Ton: %s\n", SDL_GetError()); else SDL_PauseAudioDevice(dev, 0);
 }
-static void settings_save(void) {
-    char p[1200];
-    settings_path(p, sizeof p);
-    FILE *f = fopen(p, "w");
-    if (!f) return;
-    for (int i = 0; i < N_OPTIONS; i++) fprintf(f, "%s %d\n", options[i].name, *options[i].value);
-    for (int i = 0; i < 10; i++) fprintf(f, "%s %d\n", key_names[i], keys[i]);
-    fclose(f);
+static void audio_frame(int mute) {
+    static i16 buf[4096 * 2];
+    int n = audio_take(buf, 4096);
+    if (!dev || mute) return;
+    int queued = SDL_GetQueuedAudioSize(dev) / 4;
+    if (queued > RATE / 6) return;            /* Rueckstand begrenzen, sonst hinkt der Ton nach */
+    if (!queued) { static const i16 gap[RATE / 20 * 2]; SDL_QueueAudio(dev, gap, sizeof gap); }
+    int gain = set.volume * set.volume * 256 / 10000 / (starting ? 3 : 1);
+    for (int i = 0; i < n * 2; i++) buf[i] = buf[i] * gain >> 8;
+    SDL_QueueAudio(dev, buf, n * 4);
+}
+static void audio_tone(void) {
+    if (!dev) return;
+    static i16 t[RATE / 3][2];
+    int n = RATE / 3;
+    for (int i = 0; i < n; i++) {
+        float fade = i < 500 ? i / 500.0f : i > n - 2000 ? (n - i) / 2000.0f : 1;
+        t[i][0] = t[i][1] = sinf(i * 6.2831853f * 440 / RATE) * 9000 * fade * set.volume * set.volume / 10000;
+    }
+    SDL_ClearQueuedAudio(dev);
+    SDL_QueueAudio(dev, t, sizeof t);
+}
+static void audio_drop(void) { static i16 skip[4096 * 2]; while (audio_take(skip, 4096)) {} }
+
+static SDL_FRect picture(SDL_Renderer *r) {
+    static const float ratio[ASPECT_N] = {1.5f, 4 / 3.0f, 16 / 9.0f, 0};
+    int w, h;
+    SDL_GetRendererOutputSize(r, &w, &h);
+    if (set.aspect == ASPECT_FILL) return (SDL_FRect){0, 0, w, h};
+    float a = ratio[set.aspect], ph = h, pw = h * a;
+    if (pw > w) pw = w, ph = w / a;
+    if (set.integer && ph >= SCREEN_H) ph = (int)(ph / SCREEN_H) * SCREEN_H, pw = ph * a;
+    return (SDL_FRect){(int)((w - pw) / 2), (int)((h - ph) / 2), pw, ph};
+}
+static void apply_window(SDL_Window *w) {
+    if (SDL_SetWindowFullscreen(w, set.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)) fprintf(stderr, "Vollbild: %s\n", SDL_GetError());
 }
 
-/* --- Eingabe --- */
-static u16 input(void) {
-    const u8 *k = SDL_GetKeyboardState(0);
-    u16 v = 0;
-    for (int i = 0; i < 10; i++) if (k[keys[i]]) v |= 1 << i;
-    for (int i = 0; i < 4; i++) if (pads[i]) {
-        static const u8 b[10] = {SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_BACK, SDL_CONTROLLER_BUTTON_START, SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
-            SDL_CONTROLLER_BUTTON_DPAD_LEFT, SDL_CONTROLLER_BUTTON_DPAD_UP, SDL_CONTROLLER_BUTTON_DPAD_DOWN, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, SDL_CONTROLLER_BUTTON_LEFTSHOULDER};
-        for (int j = 0; j < 10; j++) if (SDL_GameControllerGetButton(pads[i], b[j])) v |= 1 << j;
-        int x = SDL_GameControllerGetAxis(pads[i], SDL_CONTROLLER_AXIS_LEFTX), y = SDL_GameControllerGetAxis(pads[i], SDL_CONTROLLER_AXIS_LEFTY);
-        v |= (x > 14000) << 4 | (x < -14000) << 5 | (y < -14000) << 6 | (y > 14000) << 7;
-    }
-    if ((v & 0x30) == 0x30) v &= ~0x30;         /* Gegenrichtungen zugleich gab es am Geraet nicht */
-    if ((v & 0xC0) == 0xC0) v &= ~0xC0;
-    return v;
+/* --- Speicherstaende --- */
+void state_path(int slot, char *out, size_t n) { snprintf(out, n, "%s/%016llx.%d.state", data_dir() ? data_dir() : ".", (unsigned long long)rom_id(), slot); }
+int state_exists(int slot) { char p[1200]; struct stat s; state_path(slot, p, sizeof p); return !stat(p, &s); }
+void state_label(int slot, char *out, size_t n) {
+    char p[1200], when[40];
+    struct stat s;
+    state_path(slot, p, sizeof p);
+    if (stat(p, &s)) { snprintf(out, n, "%d: leer", slot); return; }
+    strftime(when, sizeof when, "%d.%m.%Y %H:%M", localtime(&s.st_mtime));
+    if (slot) snprintf(out, n, "%d: %s", slot, when); else snprintf(out, n, "%s", when);
 }
-static void open_pads(void) {
-    for (int i = 0; i < 4; i++) if (pads[i] && !SDL_GameControllerGetAttached(pads[i])) { SDL_GameControllerClose(pads[i]); pads[i] = 0; }
-    for (int j = 0; j < SDL_NumJoysticks(); j++) if (SDL_IsGameController(j)) {
-        int have = 0, spot = -1;
-        for (int i = 0; i < 4; i++) {
-            if (!pads[i]) { if (spot < 0) spot = i; }
-            else if (SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pads[i])) == SDL_JoystickGetDeviceInstanceID(j)) have = 1;
+static char toast[200];                      /* Meldung unten im Bild */
+static int toast_left;
+static void tell(const char *s, int frames) { snprintf(toast, sizeof toast, "%s", s); toast_left = frames; }
+static int unsaved, played;                  /* neu begonnenes Spiel; Bilder seit dem Start */
+/* Beim Verlassen von selbst sichern. Ein kurzer Blick in ein neues Spiel ueberschreibt den letzten Stand nicht */
+static void keep_state(void) {
+    char path[1200];
+    if (starting || net_state == NET_PLAYING || !played || m.crashed || (unsaved && played < 1500 && state_exists(0))) return;
+    state_path(0, path, sizeof path);
+    if (!state_save(path)) perror(path);
+    save_flush();
+    played = 0;
+}
+static int state_action(int save, int slot) {
+    char path[1200], s[100];
+    state_path(slot, path, sizeof path);
+    if (!save && state_exists(slot)) save_keep_old();
+    int ok = save ? state_save(path) : state_load(path);
+    if (!save && ok) clock_now();             /* die Uhr im Modul ist inzwischen weitergelaufen */
+    if (!save && ok) unsaved = 0, played = 1;
+    if (!slot) snprintf(s, sizeof s, ok ? "Weiter geht's" : "Weitermachen geht nicht: Der Stand passt nicht zu dieser Version");
+    else if (ok) snprintf(s, sizeof s, "Platz %d %s", slot, save ? "gespeichert" : "geladen");
+    else snprintf(s, sizeof s, save ? "Platz %d: Speichern ging nicht" : state_exists(slot) ? "Platz %d passt nicht zu dieser Version" : "Platz %d ist leer", slot);
+    tell(s, 100);
+    if (!save && ok && dev) SDL_ClearQueuedAudio(dev);
+    return ok;
+}
+
+/* --- Vorfuehrung hinter dem Startmenue: gespeicherter Anfang und Eingabeskript, sonst laeuft der Vorspann des Spiels --- */
+static int demo_on;
+static u16 script_keys;                      /* vom Eingabeskript gehalten */
+static void demo_begin(void) {
+    save_mine(0);                            /* der Spielstand auf der Platte bleibt unberuehrt */
+    machine_reset();
+    profile_reset();
+    script_keys = 0;
+    demo_on = demo_input != 0;
+    if (demo_on && demo_state && !state_load(demo_state)) { fprintf(stderr, "Vorfuehrung: %s passt nicht\n", demo_state); demo_on = 0; machine_reset(); }
+}
+static void demo_frame(void) {
+    if (m.crashed || (demo_on && m.frame >= (script_to ? script_to : script_last + 120))) demo_begin();
+    if (demo_on) { m.keys = script_keys; script_step(m.frame); script_keys = m.keys; }
+    game_frame(script_keys);
+}
+static void begin_game(void) { save_mine(1); machine_reset(); profile_reset(); script_keys = 0; if (dev) SDL_ClearQueuedAudio(dev); }
+
+/* --- Vor dem Spiel: einbauen, was der Interpreter beim letzten Mal ausfuehren musste. 0: Fenster geschlossen --- */
+static int learn_screen(SDL_Renderer *r) {
+    if (!learn_needed() || !learn_build()) return 1;
+    char text[300] = "Suche Neues", line[400];
+    u64 t0 = SDL_GetTicks64();
+    while (learn_poll(text, sizeof text)) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            pads_event(&e);
+            if (e.type == SDL_QUIT) { learn_stop(); return 0; }
+            if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE) { learn_stop(); return 1; }
         }
-        if (!have && spot >= 0) pads[spot] = SDL_GameControllerOpen(j);
+        int w, h;
+        SDL_GetRendererOutputSize(r, &w, &h);
+        SDL_SetRenderDrawColor(r, 20, 26, 40, 255);
+        SDL_RenderClear(r);
+        const char *head = "Neu Gelerntes wird eingebaut";
+        float k = h / 20.0f / FONT_H;
+        if (k * FONT_W * 60 > w) k = w / 60.0f / FONT_W;
+        ui_text(r, (w - ui_columns(head) * FONT_W * k) / 2, h / 2 - 2 * FONT_H * k, k, 0xE0A030, head);
+        snprintf(line, sizeof line, "%s · %d s", text, (int)((SDL_GetTicks64() - t0) / 1000));
+        ui_text(r, (w - ui_columns(line) * FONT_W * k) / 2, h / 2, k, 0xC8D0DC, line);
+        ui_banner(r, "Esc: überspringen, beim nächsten Start geht es weiter");
+        SDL_RenderPresent(r);
+        SDL_Delay(30);
+    }
+    fprintf(stderr, "Gelerntes: %s\n", text);
+    if (!strncmp(text, "Einbauen ging", 13)) tell(text, 300);
+    return 1;
+}
+
+/* --- Bedienung aus einer Datei, zum Pruefen des Fensters: "BILD key Return", "BILD shot DATEI", "BILD quit" --- */
+static FILE *ui_file;
+static char ui_line[1200], ui_drop[1100];
+static void ui_replay(SDL_Renderer *r, int n) {
+    if (!ui_file) return;
+    for (;;) {
+        char what[20], arg[1100] = "";
+        int at;
+        if (!*ui_line && !fgets(ui_line, sizeof ui_line, ui_file)) { fclose(ui_file); ui_file = 0; return; }
+        if (sscanf(ui_line, "%d %19s %1099[^\r\n]", &at, what, arg) < 2) { *ui_line = 0; continue; }
+        if (at > n) return;
+        *ui_line = 0;
+        SDL_Event e;
+        memset(&e, 0, sizeof e);
+        SDL_Scancode s = SDL_GetScancodeFromName(arg);
+        for (int up = 0; up < 2; up++) if (!strcmp(what, "key") || !strcmp(what, up ? "up" : "down")) {
+            e.type = up ? SDL_KEYUP : SDL_KEYDOWN;
+            e.key.keysym = (SDL_Keysym){.scancode = s, .sym = SDL_GetKeyFromScancode(s)};
+            SDL_PushEvent(&e);
+        }
+        if (!strcmp(what, "drop")) snprintf(ui_drop, sizeof ui_drop, "%s", arg);     /* sdl2-compat vertraegt kein eingespeistes SDL_DROPFILE */
+        if (!strcmp(what, "quit")) { e.type = SDL_QUIT; SDL_PushEvent(&e); }
+        if (!strcmp(what, "shot")) {
+            int w, h;
+            SDL_GetRendererOutputSize(r, &w, &h);
+            u8 *px = malloc((size_t)w * h * 3);
+            FILE *o = fopen(arg, "wb");
+            if (px && o && !SDL_RenderReadPixels(r, 0, SDL_PIXELFORMAT_RGB24, px, w * 3)) { fprintf(o, "P6\n%d %d\n255\n", w, h); fwrite(px, 3, (size_t)w * h, o); }
+            if (o) fclose(o);
+            free(px);
+        }
     }
 }
 
-/* --- Schrift --- */
-static void font_init(void) {
-    static u32 px[FONT_N * FONT_H][FONT_W];
-    u32 *to = &px[0][0];
-    for (int i = 0; i < FONT_N * FONT_H * FONT_W; i++) to[i] = (u32)((font_bits[i / 2] >> (i & 1 ? 0 : 4) & 15) * 17) << 24 | 0xFFFFFF;
-    font = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, FONT_W, FONT_N * FONT_H);
-    SDL_UpdateTexture(font, 0, px, FONT_W * 4);
-    SDL_SetTextureBlendMode(font, SDL_BLENDMODE_BLEND);
-    SDL_SetTextureScaleMode(font, SDL_ScaleModeLinear);
-}
-static int glyph(const char **s) {
-    const u8 *p = (const u8 *)*s;
-    int c = *p++;
-    if (c >= 0xC0 && *p) c = (c & 31) << 6 | (*p++ & 63);
-    *s = (const char *)p;
-    for (int i = 0; i < FONT_N; i++) if (font_chars[i] == c) return i;
-    return '?' - 32;
-}
-static float text(float x, float y, float k, u32 color, const char *s) {
-    SDL_SetTextureColorMod(font, color >> 16, color >> 8, color);
-    for (; *s; x += FONT_W * k) {
-        SDL_Rect a = {0, glyph(&s) * FONT_H, FONT_W, FONT_H};
-        SDL_FRect b = {x, y, FONT_W * k, FONT_H * k};
-        SDL_RenderCopyF(ren, font, &a, &b);
-    }
-    return x;
-}
-
-/* --- Menue --- */
-static void state_path(char *to, size_t n) { snprintf(to, n, "%s/%016llx.%d.state", data_dir() ? data_dir() : ".", (unsigned long long)rom_id(), slot); }
-static void save_state(void) { char p[1200]; state_path(p, sizeof p); tell(state_save(p) ? "Gespeichert" : "Speichern fehlgeschlagen"); }
-static void load_state(void) { char p[1200]; state_path(p, sizeof p); tell(state_load(p) ? "Geladen" : "Kein passender Speicherstand"); }
-static void set_full(int on) { full = on; SDL_SetWindowFullscreen(win, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0); }
-enum { GO, SLOT, SAVE, LOAD, SCALE, SMOOTH, LCD, RASTER, WHOLE, FULL, VOLUME, KEYS, RESET, QUIT, ROWS };
-static void menu_line(int i, char *t, char *v, size_t n) {
-    static const char *const name[ROWS] = {"Weiter", "Speicherplatz", "Stand speichern", "Stand laden", "Auflösung", "Kanten glätten", "Blasse LCD-Farben",
-        "Bildpunktraster", "Nur ganze Vielfache", "Vollbild", "Lautstärke", "Tasten belegen", "Neustart", "Beenden"};
-    *v = 0;
-    if (page) {
-        snprintf(t, n, "%s", i < 10 ? key_names[i] : i == 10 ? "Vorgabe wiederherstellen" : "Zurück");
-        if (i < 10) snprintf(v, n, "%s", grab == i ? "Taste drücken" : SDL_GetScancodeName(keys[i]));
-        return;
-    }
-    snprintf(t, n, "%s", name[i]);
-    const char *yes[2] = {"aus", "an"};
-    switch (i) {
-    case SLOT: snprintf(v, n, "%d", slot); break;
-    case SCALE: snprintf(v, n, "%dx", hd); break;
-    case SMOOTH: snprintf(v, n, "%s", yes[smooth]); break;
-    case LCD: snprintf(v, n, "%s", yes[lcd]); break;
-    case RASTER: snprintf(v, n, "%s", yes[raster]); break;
-    case WHOLE: snprintf(v, n, "%s", yes[whole]); break;
-    case FULL: snprintf(v, n, "%s", yes[full]); break;
-    case VOLUME: snprintf(v, n, "%d", volume); break;
-    }
-}
-static int rows(void) { return page ? 12 : ROWS; }
-static void menu_use(int dir) {
-    if (page) {
-        if (dir) return;
-        if (row < 10) grab = row;
-        else if (row == 10) memcpy(keys, key_default, sizeof keys);
-        else { page = 0; row = KEYS; }
-        return;
-    }
-    int step = dir ? dir : 1;
-    switch (row) {
-    case GO: if (!dir) menu = 0; break;
-    case SLOT: slot = (slot - 1 + step + 9) % 9 + 1; break;
-    case SAVE: if (!dir) { save_state(); menu = 0; } break;
-    case LOAD: if (!dir) { load_state(); menu = 0; } break;
-    case SCALE: hd = (hd - 1 + step + MAX_HD) % MAX_HD + 1; break;
-    case SMOOTH: smooth ^= 1; if (smooth && hd < 2) hd = 4; break;
-    case LCD: lcd ^= 1; break;
-    case RASTER: raster ^= 1; if (raster && hd < 3) hd = 4; break;
-    case WHOLE: whole ^= 1; break;
-    case FULL: set_full(!full); break;
-    case VOLUME: volume += step; volume = volume < 0 ? 0 : volume > 10 ? 10 : volume; break;
-    case KEYS: if (!dir) { page = 1; row = 0; } break;
-    case RESET: if (!dir) { save_flush(); machine_reset(); menu = 0; } break;
-    case QUIT: if (!dir) quit = 1; break;
-    }
-}
-static void menu_close(void) { menu = page = 0; grab = -1; settings_save(); }
-static void show(void) {
-    u32 *px; int w, h, ow, oh;
-    video_image(&px, &w, &h);
-    if (w != tex_w || h != tex_h) {
-        if (tex) SDL_DestroyTexture(tex);
-        tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
-        tex_w = w; tex_h = h;
-    }
-    SDL_UpdateTexture(tex, 0, px, w * 4);
-    SDL_GetRendererOutputSize(ren, &ow, &oh);
-    SDL_Rect r = {0, 0, ow, oh};
-    int even = 0;
-    if (whole && ow >= SCREEN_W && oh >= SCREEN_H) {
-        int k = ow / SCREEN_W < oh / SCREEN_H ? ow / SCREEN_W : oh / SCREEN_H;
-        r.w = k * SCREEN_W; r.h = k * SCREEN_H;
-        even = r.w % w == 0;
-    } else if (ow * 2 > oh * 3) r.w = oh * 3 / 2; else r.h = ow * 2 / 3;
-    r.x = (ow - r.w) / 2; r.y = (oh - r.h) / 2;
-    SDL_SetTextureScaleMode(tex, even || (hd == 1 && !smooth) ? SDL_ScaleModeNearest : SDL_ScaleModeLinear);
-    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
-    SDL_RenderClear(ren);
-    SDL_RenderCopy(ren, tex, 0, &r);
-    float k = oh / 20.0f / FONT_H, line = FONT_H * k * 1.1f, cw = FONT_W * k;
-    if (menu) {
-        if (cw * 48 > ow) { k *= ow / (cw * 48); line = FONT_H * k * 1.1f; cw = FONT_W * k; }
-        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-        SDL_SetRenderDrawColor(ren, 10, 14, 24, 215);
-        SDL_RenderFillRect(ren, 0);
-        float x = (ow - cw * 44) / 2, y = (oh - line * 17) / 2;
-        text(x, y, k, 0xE0A030, page ? "Tasten belegen" : game);
-        for (int i = 0; i < rows(); i++) {
-            char t[80], v[80];
-            menu_line(i, t, v, sizeof t);
-            u32 c = i == row ? 0xFFFFFF : 0xA8B4C8;
-            float at = y + line * (i + 1.6f);
-            if (i == row) { SDL_SetRenderDrawColor(ren, 60, 90, 140, 160); SDL_FRect f = {x - cw * 0.5f, at, cw * 45, line}; SDL_RenderFillRectF(ren, &f); }
-            text(x, at, k, c, t);
-            text(x + cw * 27, at, k, c, v);
-        }
-    } else if (SDL_GetTicks() < note_until) {
-        float x = r.x + cw, y = r.y + r.h - line * 1.4f;
-        text(x + 2, y + 2, k, 0, note);
-        text(x, y, k, 0xFFFFFF, note);
-    }
-    SDL_RenderPresent(ren);
-}
-static void events_poll(void) {
-    SDL_Event e;
-    while (SDL_PollEvent(&e)) {
-        int move = 0, use = -2;
-        if (e.type == SDL_QUIT) quit = 1;
-        else if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED) open_pads();
-        else if (e.type == SDL_CONTROLLERBUTTONDOWN) {
-            int b = e.cbutton.button;
-            if (b == SDL_CONTROLLER_BUTTON_GUIDE || b == SDL_CONTROLLER_BUTTON_Y) { if (menu) menu_close(); else { menu = 1; row = 0; } }
-            else if (menu) {
-                if (b == SDL_CONTROLLER_BUTTON_DPAD_UP) move = -1;
-                if (b == SDL_CONTROLLER_BUTTON_DPAD_DOWN) move = 1;
-                if (b == SDL_CONTROLLER_BUTTON_DPAD_LEFT) use = -1;
-                if (b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) use = 1;
-                if (b == SDL_CONTROLLER_BUTTON_A) use = 0;
-                if (b == SDL_CONTROLLER_BUTTON_B) menu_close();
-            }
-        } else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
-            int on = e.type == SDL_KEYDOWN;
-            SDL_Scancode s = e.key.keysym.scancode;
-            if (s == SDL_SCANCODE_TAB) { turbo = on; continue; }
-            if (!on) continue;
-            if (menu && grab >= 0) { if (!e.key.repeat && s != SDL_SCANCODE_F12) { if (s != SDL_SCANCODE_ESCAPE) keys[grab] = s; grab = -1; } continue; }
-            if (s == SDL_SCANCODE_F12 || (s == SDL_SCANCODE_ESCAPE && !menu)) { if (e.key.repeat) continue; if (menu) menu_close(); else { menu = 1; row = 0; } continue; }
-            if (menu) {
-                if (s == SDL_SCANCODE_UP) move = -1;
-                if (s == SDL_SCANCODE_DOWN) move = 1;
-                if (s == SDL_SCANCODE_LEFT) use = -1;
-                if (s == SDL_SCANCODE_RIGHT) use = 1;
-                if (s == SDL_SCANCODE_RETURN && !e.key.repeat) use = 0;
-                if (s == SDL_SCANCODE_ESCAPE) { if (page) { page = 0; row = KEYS; } else menu_close(); }
-            } else if (!e.key.repeat) {
-                if (s == SDL_SCANCODE_F5) save_state();
-                if (s == SDL_SCANCODE_F7) load_state();
-                if (s == SDL_SCANCODE_F11) { set_full(!full); settings_save(); }
-            }
-        }
-        if (move) row = (row + move + rows()) % rows();
-        if (use > -2) { menu_use(use); if (!menu) menu_close(); }
-    }
+/* Gespeicherte Bildeinstellungen gehen den Angaben beim Start vor */
+static void saved_view(void) {
+    if (set.scale > 0) hd = set.scale;
+    if (set.smooth >= 0) smooth = set.smooth;
+    if (set.lcd >= 0) lcd = set.lcd;
+    if (set.raster >= 0) raster = set.raster;
+    if (set.blend >= 0) blend = set.blend;
 }
 int window_main(const char *title) {
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
-    snprintf(game, sizeof game, "%s", title);
-    win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 640, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
-    ren = win ? SDL_CreateRenderer(win, -1, 0) : 0;
-    if (!ren) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
-    SDL_AudioSpec want = {.freq = RATE, .format = AUDIO_S16SYS, .channels = 2, .samples = 512};
-    audio = SDL_OpenAudioDevice(0, 0, &want, 0, 0);
-    if (audio) SDL_PauseAudioDevice(audio, 0);
-    font_init();
-    open_pads();
-    if (full) set_full(1);
-    tell("F12 oder Esc: Einstellungen");
-    u64 freq = SDL_GetPerformanceFrequency(), due = SDL_GetPerformanceCounter(), drawn = 0;
-    while (!quit) {
-        events_poll();
-        if (menu) { show(); SDL_Delay(16); due = SDL_GetPerformanceCounter(); continue; }
-        m.keys = input();
-        script_step(m.frame);
-        script_note(m.frame);
-        keys_update();
-        run_frame();
-        if (m.frame % 60 == 0) save_flush();
-        if (m.crashed && note_until < SDL_GetTicks()) tell("Das Spiel ist abgestürzt");
-        static i16 buf[4096 * 2];
-        int n = audio_take(buf, 4096);
-        u64 now = SDL_GetPerformanceCounter();
-        if (turbo) { due = now; if (now - drawn > freq / 30) { show(); drawn = now; } continue; }
-        for (int i = 0; i < n * 2; i++) buf[i] = buf[i] * volume / 10;
-        if (audio && SDL_GetQueuedAudioSize(audio) < RATE * 4 / 8) SDL_QueueAudio(audio, buf, n * 4);
-        due += freq * FRAME_CYCLES / CLOCK;
-        if (now > due + freq / 5) due = now;                    /* zu weit zurueck: nicht nachholen */
-        while ((now = SDL_GetPerformanceCounter()) < due) SDL_Delay((due - now) * 1000 / freq > 1 ? (due - now) * 1000 / freq - 1 : 0);
-        show();
+    SDL_SetHint(SDL_HINT_APP_NAME, "gbadecomp");
+    if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) fprintf(stderr, "Ton: %s\n", SDL_GetError());
+    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER)) fprintf(stderr, "Controller: %s\n", SDL_GetError());
+    settings_load();
+    saved_view();
+    if (ui_script && !(ui_file = fopen(ui_script, "r"))) { perror(ui_script); return 1; }
+    int hurry = ui_file != 0;                  /* beim Pruefen nicht auf die Uhr warten */
+    char head[400];
+    snprintf(head, sizeof head, "%s - F12: Einstellungen", title);
+    SDL_Window *w = SDL_CreateWindow(head, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 640, SDL_WINDOW_RESIZABLE);
+    SDL_Renderer *r = w ? SDL_CreateRenderer(w, -1, 0) : 0;
+    if (!r) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    ui_init(r);
+    if (set.fullscreen) apply_window(w);
+    if (keep_learning && set.learn) {
+        if (!learn_screen(r)) { SDL_Quit(); return 0; }
+        learn_load();
+        learn_begin();
     }
-    settings_save();
+    audio_open();
+    SDL_Texture *t = 0;
+    int tw = 0, th = 0, t_hd = 0, shown = 0, was = net_state, late = 0;
+    u64 freq = SDL_GetPerformanceFrequency(), due = SDL_GetPerformanceCounter(), drawn = 0;
+    unsaved = 1;
+    if (start_menu && set.start) { if (demo_input) script_load(demo_input); menu_start(); demo_begin(); }
+    else unsaved = !window_scripted;
+    int run = 1, loops = 0, reload = 0;
+#define DO(what) do { \
+        switch (what) { \
+        case DO_CLOSE: menu_open = 0; input_release(); break; \
+        case DO_RESTART: \
+            menu_open = 0; input_release(); unsaved = 1; played = 0; save_flush(); \
+            if (net_state == NET_PLAYING) net_start((NetRules){.turns = turn_times[set.turns]}, 0); else begin_game(); \
+            break; \
+        case DO_PLAY: input_release(); unsaved = 1; played = 0; menu_open = starting = shown = 0; begin_game(); break; \
+        case DO_TITLE: input_release(); keep_state(); net_leave(); was = NET_OFF; menu_start(); demo_begin(); if (dev) SDL_ClearQueuedAudio(dev); break; \
+        case DO_NET: { \
+            int slot_ = menu_from(); \
+            begin_game(); \
+            if (slot_ >= 0 && !state_action(0, slot_)) { demo_begin(); menu_note(toast); toast_left = 0; break; } \
+            net_start((NetRules){.turns = turn_times[set.turns]}, slot_ >= 0); break; } \
+        case DO_QUIT: run = 0; break; \
+        case DO_RELOAD: run = 0; reload = 1; break; \
+        case DO_AUDIO: audio_open(); audio_tone(); break; \
+        case DO_TONE: audio_tone(); break; \
+        case DO_WINDOW: apply_window(w); break; \
+        case DO_MENU: input_release(); menu_show(); if (dev) SDL_ClearQueuedAudio(dev); break; \
+        case DO_SAVE: case DO_LOAD: case DO_CONTINUE: \
+            if (net_state == NET_PLAYING) { tell("Speicherstände gehen im Netzwerkspiel nicht", 100); break; } \
+            if (starting) { \
+                input_release(); begin_game(); \
+                if (state_action(0, (what) == DO_CONTINUE ? 0 : set.slot)) { menu_open = starting = 0; shown = 1000; input_release(); } else { demo_begin(); menu_note(toast); toast_left = 0; } \
+                break; \
+            } \
+            menu_open = 0; input_release(); state_action((what) == DO_SAVE, set.slot); input_release(); break; \
+        } } while (0)
+    while (run) {
+        SDL_Event e;
+        int todo;
+        ui_replay(r, loops++);
+        while (SDL_PollEvent(&e)) {
+            pads_event(&e);
+            if (e.type == SDL_QUIT) run = 0;
+            else if (e.type == SDL_DROPFILE) { snprintf(ui_drop, sizeof ui_drop, "%s", e.drop.file); SDL_free(e.drop.file); }
+            else if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode == SDL_SCANCODE_F11) { set.fullscreen ^= 1; apply_window(w); settings_save(); }
+            else if (menu_open) { todo = menu_event(&e); DO(todo); }
+            else if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F12) { if (!e.key.repeat) DO(DO_MENU); }
+            else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) input_key(&e.key);
+            else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) input_release();
+        }
+        if (*ui_drop) {
+            if (starting && net_state == NET_OFF) { todo = menu_drop(ui_drop); DO(todo); }
+            else tell("Spielstände und Mods nimmt das Startmenü an: F12, „Zum Startmenü“", 250);
+            *ui_drop = 0;
+        }
+        todo = menu_open ? menu_tick() : input_poll();
+        DO(todo);
+        SDL_ShowCursor(menu_open ? SDL_ENABLE : SDL_DISABLE);
+        net_poll();
+        if (net_state == NET_PLAYING && was != NET_PLAYING) {        /* es geht los */
+            char s[160];
+            net_search_end();
+            menu_open = starting = shown = 0;
+            input_release();
+            if (dev) SDL_ClearQueuedAudio(dev);
+            snprintf(s, sizeof s, "Netzwerkspiel: du bist Spieler %d von %d · F12: Menü", net_seat + 1, net_players());
+            tell(s, 250);
+        }
+        const char *news = net_message();
+        if (news) tell(news, 200);
+        if (was == NET_PLAYING && net_state != NET_PLAYING) { input_release(); menu_start(); demo_begin(); }
+        if (menu_open && news) { menu_note(news); toast_left = 0; }
+        was = net_state;
+        int moved = 0, fast = 0;
+        if (net_state == NET_PLAYING) {       /* laeuft auch bei offenem Menue weiter, sonst staenden alle */
+            net_keys(menu_open ? 0 : input_keys);
+            late = net_behind() > net_delay() / 2 + 2 ? late + 1 : 0;
+            moved = net_advance();
+            if (late > 30 && moved) { late = 0; audio_drop(); net_advance(); }
+        } else if (starting) { demo_frame(); moved = 1; }
+        else if (!menu_open || !t) {          /* im Menue steht das Spiel still */
+            m.keys = script_keys; script_step(m.frame); script_keys = m.keys;
+            m.keys |= input_keys;
+            script_note(m.frame);
+            game_frame(m.keys);
+            fast = input_warp;
+            moved = 1;
+            if (++played % 60 == 0) save_flush();
+        }
+        if (moved) learn_tick();
+        u64 now = SDL_GetPerformanceCounter();
+        if (fast && !ui_file) {               /* vorspulen: nur ab und zu zeichnen */
+            audio_drop();
+            due = now;
+            if (now - drawn < freq / 30) continue;
+        } else audio_frame(menu_open && !starting && net_state != NET_PLAYING);
+        static u32 *px; static int pw, ph;
+        int some = moved || menu_open;       /* im Menue koennen sich die Bildeinstellungen aendern */
+        if (some || !t) video_image(&px, &pw, &ph);
+        if (!t || pw != tw || ph != th || t_hd != hd) {
+            if (t) SDL_DestroyTexture(t);
+            SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, hd > 1 ? "1" : "0");
+            t = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tw = pw, th = ph);
+            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
+            some = 1; t_hd = hd;
+        }
+        if (some) SDL_UpdateTexture(t, 0, px, pw * 4);
+        if (moved) shown++;
+        SDL_FRect dst = picture(r);
+        SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
+        SDL_RenderClear(r);
+        SDL_RenderCopyF(r, t, 0, &dst);
+        if (menu_open) menu_draw(r);
+        else if (toast_left) { toast_left--; ui_banner(r, toast); }
+        else if (net_turn() >= 0 && !(net_frame() / 120 % 4)) { char s_[80]; if (net_turn() == net_seat) snprintf(s_, sizeof s_, "Du steuerst"); else snprintf(s_, sizeof s_, "Spieler %d steuert", net_turn() + 1); ui_banner(r, s_); }
+        else if (net_lag() > 700) ui_banner(r, "Warte auf die Mitspieler ...");
+        else if (m.crashed) ui_banner(r, "Das Programm ist stehengeblieben · F12: Neu starten oder Stand laden");
+        else if (profile_hint()) ui_banner(r, profile_hint());
+        else if (shown < 500 && *game.info) ui_banner(r, game.info);
+        else if (shown < 400) ui_banner(r, "Pfeile · X: A · Y/Z: B · A/S: L/R · Enter: Start · Rücktaste: Select · F5/F7: Stand · Tab: vorspulen · F12: Menü");
+        if (hurry) ui_replay(r, loops);        /* Bildschirmfotos vor dem Umschalten */
+        SDL_RenderPresent(r);
+        drawn = now;
+        if (hurry) { if (net_state != NET_OFF || menu_open) SDL_Delay(1); continue; }
+        due += freq * FRAME_CYCLES / CLOCK;
+        now = SDL_GetPerformanceCounter();
+        if (now > due + freq / 5) due = now;   /* zu weit zurueck: nicht nachholen */
+        while ((now = SDL_GetPerformanceCounter()) < due) SDL_Delay((due - now) * 1000 / freq > 1 ? (due - now) * 1000 / freq - 1 : 0);
+    }
+    keep_state();
+    net_leave();
+    learn_save();
+    if (dev) SDL_CloseAudioDevice(dev);
     SDL_Quit();
+    if (reload && !hurry) {                    /* Mods wirken von Anfang an: Programm noch einmal beginnen */
+        execv("/proc/self/exe", self_args);
+        perror("Neuladen");
+    }
     return 0;
 }

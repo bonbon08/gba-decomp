@@ -17,6 +17,26 @@ gbadecomp port spiel.gba --frames 20000               # Zufallsspieler, länger
 
 Weitere Läufe mit demselben Ordner ergänzen das Gelernte. Große Module ergeben über eine Million Befehle; das Bauen dauert dann einige Minuten.
 
+## Weiterlernen
+
+Trifft das fertige Spiel auf Code, den noch niemand gesehen hat, führt der Interpreter ihn aus und merkt ihn sich. Beim nächsten Start wird er übersetzt und
+dazugeladen. Dafür müssen `python3` und `gcc` oder `clang` da sein; sonst läuft alles wie bisher. Abschalten: Einstellungen → „Weiterlernen“ oder `--no-learn`.
+Das Gelernte liegt in `~/.local/share/gbadecomp/gelernt`. Mit eingeschalteten Mods wird nicht gelernt.
+
+## Startmenü
+
+Weitermachen (letzter Stand, wird beim Beenden gesichert), Spielen, Stand laden, [Export, Import und Mods](MODS.md), Netzwerkspiel, Einstellungen. Dahinter
+läuft das Spiel als Vorführung und rührt den Spielstand nicht an. `--play` überspringt das Menü.
+
+## Netzwerkspiel
+
+Zwei bis vier Rechner spielen **ein gemeinsames Spiel** im Gleichschritt: Alle sehen dasselbe Bild und steuern dieselbe Figur, zugleich oder reihum. Das ist
+**kein Linkkabel**; Tauschen und Mehrspielermodi der Spiele gehen damit nicht.
+
+Einer wählt „Mehrspieler im Netzwerk“ → „Spiel eröffnen“, legt fest, wo es losgeht und wie gesteuert wird, und startet mit „Los geht's“. Die anderen wählen das
+gefundene Spiel oder geben die Adresse ein. Alle brauchen dasselbe Modul und dieselbe Programmfassung. Gespeichert wird nur beim Gastgeber. Anschluss: TCP und
+UDP 46466, die Verbindung ist nicht verschlüsselt; nur im eigenen Netz oder über ein VPN benutzen.
+
 ## Tasten
 
 Pfeiltasten, X = A, Y/Z = B, A = L, S = R, Eingabe = Start, Rücktaste = Select. Alles lässt sich im Menü neu belegen, Controller werden erkannt.
@@ -26,18 +46,26 @@ Pfeiltasten, X = A, Y/Z = B, A = L, S = R, Eingabe = Start, Rücktaste = Select.
 | F12 oder Esc | Einstellungen |
 | F5 / F7 | Stand speichern / laden |
 | Tab halten | Schnelllauf |
+| D / C halten | A / B schnell drücken |
 | F11 | Vollbild |
 
-Einstellungen und Spielstände liegen in `~/.local/share/gbadecomp`, wenn nicht `--save` etwas anderes sagt.
+Spielstände liegen in `~/.local/share/gbadecomp`, wenn nicht `--save` etwas anderes sagt, Einstellungen in `~/.config/gbadecomp`.
 
 ## Startoptionen
 
 | Option | Bedeutung |
 |---|---|
 | `--hd N` | Auflösung 1 bis 8-fach |
-| `--smooth` | Kanten glätten |
+| `--aa N`, `--blend` | Kanten (2, 4, 8, 16) und Farbverläufe glätten |
+| `--pack`, `--dump-gfx`, `--profile` | [Grafikpakete und Profile](REMASTER.md) |
+| `--play` | ohne Startmenü |
+| `--autofire N` | Dauerfeuer, N Schuss je Sekunde |
 | `--lcd`, `--raster` | blasse Farben des Geräts, Bildpunktraster |
 | `--save DATEI.sav` | Spielstand |
+| `--mod`, `--no-mods`, `--install-mod`, `--export-saves`, `--import-saves` | [Mods und Spielstände](MODS.md) |
+| `--no-learn` | nicht weiterlernen |
+| `--verify N` | alle N Bilder gegen den Interpreter rechnen; Abweichungen werden gemeldet |
+| `--net-host GÄSTE`, `--net-join ADRESSE`, `--net-port`, `--net-turns SEKUNDEN` | Netzwerkspiel ohne Fenster, braucht `--frames` |
 | `--interp`, `--stats` | ohne Übersetzung laufen, Statistik |
 | `--record DATEI`, `--input DATEI` | Eingaben aufzeichnen, abspielen |
 | `--frames N` | ohne Fenster N Bilder rechnen |
@@ -48,7 +76,8 @@ Einstellungen und Spielstände liegen in `~/.local/share/gbadecomp`, wenn nicht 
 
 ## Eingabeskripte
 
-Je Zeile eine Bildnummer und die ab dann gehaltenen Tasten (`a b l r start select up down left right`). `tap` drückt nur kurz, eine Zeile ohne Tasten lässt los.
+Je Zeile eine Bildnummer und die ab dann gehaltenen Tasten (`a b l r start select up down left right`). `tap` drückt nur kurz, eine Zeile ohne Tasten lässt los,
+`poke ADRESSE BYTES` schreibt in den Arbeitsspeicher.
 
 ```
 200 tap start
@@ -58,4 +87,5 @@ Je Zeile eine Bildnummer und die ab dann gehaltenen Tasten (`a b l r start selec
 
 ## Eine einzige Datei
 
-`gbadecomp bundle` packt Übersetzung, Modul und SDL in ein Programm. Mit `--optionen` lassen sich Startoptionen fest einbauen. Es enthält das Spiel: nicht weitergeben.
+`gbadecomp bundle` packt Übersetzung, Modul und SDL in ein Programm. `--pack`, `--profile` und `--demo` legen
+[Grafikpaket, Profil und Vorführung](REMASTER.md) bei, `--optionen` baut Startoptionen fest ein. Es enthält das Spiel: nicht weitergeben.

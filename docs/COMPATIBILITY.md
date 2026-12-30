@@ -25,6 +25,8 @@ Zusätzlich gegen mGBA verglichen: das Rechenwerk (12 Zufallsprogramme zu je 300
 ## Bekannte Grenzen
 
 - **Linkkabel, Funkadapter, e-Reader** und Module mit Sensoren (Neigung, Licht) fehlen. Spiele laufen, als wäre nichts angeschlossen. Echtzeituhr geht.
+- **[Netzwerkspiel](GAMES.md#netzwerkspiel)** ersetzt kein Linkkabel: Alle steuern gemeinsam ein Spiel.
+- **Breitbild** geht nicht, weil die Spiele nur den sichtbaren Ausschnitt laden.
 - **Zeitverhalten** ist angenähert, nicht taktgenau. Unterbrechungen treten nur an Sprüngen ein.
 - **BIOS-Aufrufe** sind nachgebaut und laufen in einem Stück durch. Dauert einer länger als ein Bild (gesehen bei Super Mario Advance 4), wird ein Bild übersprungen.
 - **Klang:** Donkey Kong Country ist lauter als in mGBA. Das Spiel schaltet den Ton ab und wieder an; laut GBATEK bleibt die eingestellte Lautstärke dabei erhalten, mGBA löscht sie.

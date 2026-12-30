@@ -222,3 +222,64 @@ def test_bundle(run, tmp_path):
     exe = port.bundle(rom.load(p), tmp_path / "o", tmp_path / "allein", ["--smooth"], log=lambda s: None)
     p.unlink()
     assert "20 Bilder" in run(exe, "--frames", 20)
+
+
+def hidden():
+    """Springt ueber eine verrechnete Adresse, die sich erst beim Laufen zeigt"""
+    a = Asm()
+    a.to_thumb().const(6, 0x02000000)
+    a.const(1, 0).fix.append((len(a.code) - 4, "far", ("word", 1 - 0x100)))
+    a.t(0x31FF, 0x3101, 0x4708)                                     # adds r1, #255; adds r1, #1; bx r1
+    a.align().arm(*[0xFFFFFFFF] * 8)
+    a.mark("far").t(0x6830, 0x3003, 0x6030, 0x6871, 0x4041, 0x6071).branch("far")
+    return a
+
+
+def test_learning_goes_on_in_the_finished_program(run, tmp_path):
+    from gbadecomp import explore, recomp
+    p = module(tmp_path, hidden())
+    f = explore.Found(explore.Memory(explore.ROM, p.read_bytes()))
+    f.functions |= {explore.ROM}
+    explore.follow(f, [explore.ROM])
+    tr = recomp.Translator()
+    tr.add(f)
+    exe = tmp_path / "x"
+    port.build(exe, tr)
+    out = [run(exe, p, "--frames", 40, "--hash", 10, "--keep-learning").splitlines() for _ in range(3)]
+    sums = [[z for z in o if z.split()[0].isdigit() and len(z.split()) == 2] for o in out]
+    assert len(sums[0]) == 4 and sums[0] == sums[1] == sums[2]
+    assert "Interpreter 0.000 %" not in out[0][-1] and "Befehle eingebaut" in out[1][0]
+    assert "Interpreter 0.000 %" in out[1][-1] and "Interpreter 0.000 %" in out[2][-1] and "Gelernt" not in out[2][0]
+    assert not list((tmp_path / "daten").rglob("*.warten"))
+
+
+def test_verify_finds_a_wrong_translation(run, tmp_path):
+    a = Asm()
+    a.to_thumb().const(6, 0x02000000).mark("loop").t(0x6830, 0x3003, 0x6030).branch("loop")
+    p, q = module(tmp_path, a), tmp_path / "falsch.gba"
+    exe = port.port(rom.load(p), tmp_path / "o", [], 60, False, seeds=1, log=lambda s: None)
+    assert "60 Bilder, 0 Abweichungen" in run(exe, p, "--frames", 60, "--verify", 1)
+    q.write_bytes(p.read_bytes().replace(bytes.fromhex("0330"), bytes.fromhex("0430")))     # uebersetzt zaehlt weiter in Dreierschritten
+    r = subprocess.run([str(exe), str(q), "--frames", "60", "--verify", "1"], capture_output=True, text=True)
+    assert r.returncode == 1 and " 0 Abweichungen" not in r.stdout
+
+
+def test_bundle_starts_with_a_demo(run, tmp_path):
+    if not shutil.which("cmake") or not (port.CACHE / f"sdl2-{port.SDL_VERSION}").exists():
+        pytest.skip("statisches SDL noch nicht gebaut")
+    p = module(tmp_path, busy())
+    (tmp_path / "demo.txt").write_text("10 a\n20\n30 begin\n40 right\n90 end\n")
+    port.port(rom.load(p), tmp_path / "o", [], 60, False, seeds=1, log=lambda s: None)
+    exe = port.bundle(rom.load(p), tmp_path / "o", tmp_path / "allein", [], log=lambda s: None, demo=tmp_path / "demo.txt")
+    assert "20 Bilder" in run(exe, "--frames", 20)
+
+
+def test_window_and_menu(exe, tmp_path):
+    """Ohne Bildschirm durch Startmenue, Spiel, Speichern und Einstellungen"""
+    import os
+    p = module(tmp_path, busy())
+    (tmp_path / "k.txt").write_text("5 key Return\n40 key F5\n60 key F12\n64 shot %s\n66 key Escape\n90 quit\n" % (tmp_path / "menue.ppm"))
+    r = subprocess.run([str(exe), str(p), "--keys", str(tmp_path / "k.txt")], capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "XDG_DATA_HOME": str(tmp_path / "h"), "XDG_CONFIG_HOME": str(tmp_path / "h"), "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"})
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "menue.ppm").stat().st_size > 100000 and list((tmp_path / "h/gbadecomp").glob("*.1.state"))

@@ -12,6 +12,7 @@ int audio_take(i16 *out, int max) {
     for (; n < max && ring_out != ring_in; n++, ring_out++) { *out++ = ring[ring_out % RING][0]; *out++ = ring[ring_out % RING][1]; }
     return n;
 }
+void audio_undo(u32 *mark) { if (*mark == ~0u) *mark = ring_in; else ring_in = *mark; }
 void apu_reset(void) {
     memset(m.psg, 0, sizeof m.psg); memset(m.fifo, 0, sizeof m.fifo); memset(m.wave_ram, 0, sizeof m.wave_ram);
     m.snd_t = 0; m.snd_seq = 0;

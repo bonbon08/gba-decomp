@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-from . import decompile, disasm, explore, gfx, port, rom, sound
+from . import decompile, disasm, explore, gfx, mod, pack, port, rom, sound, viewer
 
 
 def _found(r: rom.Rom, learned: Path | None) -> explore.Found:
@@ -79,10 +80,15 @@ def cmd_snapshot(a) -> None:
     print(f"{a.o}: bild.png und {len(made)} weitere Bilder")
 
 
+STEMS = {"rechteck1": 1, "rechteck2": 2, "welle": 4, "rauschen": 8, "samples-a": 16, "samples-b": 32}
+
+
 def cmd_record(a) -> None:
     a.o.parent.mkdir(parents=True, exist_ok=True)
-    _headless(a, ["--wav", str(a.o), "--channels", str(a.channels)])
-    print(f"{a.o}: {a.frames / 59.73:.0f} Sekunden")
+    for name, bits in STEMS.items() if a.stems else [("", a.channels)]:
+        out = a.o.with_stem(f"{a.o.stem}-{name}") if name else a.o
+        _headless(a, ["--wav", str(out), "--channels", str(bits)])
+        print(f"{out}: {a.frames / 59.73:.0f} Sekunden")
 
 
 def cmd_port(a) -> None:
@@ -93,18 +99,59 @@ def cmd_port(a) -> None:
 
 
 def cmd_bundle(a) -> None:
-    exe = port.bundle(rom.load(a.modul), a.learned, a.o, a.optionen)
+    exe = port.bundle(rom.load(a.modul), a.learned, a.o, a.optionen, profile=a.profile, pack=a.pack, demo=a.demo)
     print(f"{exe}: {exe.stat().st_size / 1e6:.1f} MB. Enthaelt das Spiel, nicht weitergeben.")
+
+
+def cmd_view(a) -> None:
+    a.o.parent.mkdir(parents=True, exist_ok=True)
+    r = rom.load(a.modul)
+    a.o.write_text(viewer.build(r.data[:r.used], r.name, int(a.at, 16) & 0x1FFFFFF), encoding="utf-8")
+    print(f"{a.o}: im Browser oeffnen. Enthaelt die Daten des Moduls, nicht weitergeben.")
+
+
+def cmd_pack(a) -> None:
+    if a.hd:
+        n, scale = pack.build(a.hd.parent / "orig", a.hd, a.o)
+        print(f"{a.o}: {n} Grafiken, {scale}fach")
+    elif not a.dumps:
+        raise pack.PackError("Mitschrift angeben oder --hd ORDNER")
+    elif a.auto:
+        n, scale = pack.automatic(a.dumps, a.o)
+        print(f"{a.o}: {n} Grafiken, {scale}fach")
+    else:
+        n = pack.extract(a.dumps, a.o / "orig")
+        if (a.o / "hd").exists():
+            print(f"{a.o / 'orig'}: {n} Grafiken; {a.o / 'hd'} gibt es schon und bleibt unveraendert")
+        else:
+            pack.upscale(a.o / "orig", a.o / "hd")
+            print(f"{n} Grafiken: Originale in {a.o / 'orig'}, Vergroesserungen zum Bearbeiten in {a.o / 'hd'}")
+
+
+def cmd_mod(a) -> None:
+    for line in mod.create(a.o, a.modul, a.changed, a.name, a.info):
+        print(line)
+    if a.pack:
+        shutil.copyfile(a.pack, a.o / "pack.bin")
+    if a.zip:
+        print(mod.pack(a.o))
+
+
+def cmd_gui(a) -> int:
+    from . import gui
+    return gui.main(a.dateien, a.root)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="gbadecomp", description="GBA-Module zerlegen und Spiele nach C uebersetzen")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    def add(name: str, run, text: str, many: bool = False):
+    def add(name: str, run, text: str, many: bool | None = False):
         p = sub.add_parser(name, help=text, description=text)
         p.set_defaults(run=run)
-        if many:
+        if many is None:
+            pass
+        elif many:
             p.add_argument("module", nargs="+", type=Path, help=".gba oder .zip")
         else:
             p.add_argument("modul", type=Path, help=".gba oder .zip")
@@ -131,6 +178,25 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--frames", type=int, default=frames, help="60 Bilder sind eine Sekunde")
         p.add_argument("--input", type=Path, help="Eingabeskript")
     p.add_argument("--channels", type=lambda s: int(s, 0), default=63, help="Summe aus 1, 2, 4, 8 (Tongeneratoren) und 16, 32 (Samples)")
+    p.add_argument("--stems", action="store_true", help="jeden Kanal in eine eigene Datei")
+    p = add("view", cmd_view, "HTML-Seite, um ungepackte Grafik im Modul zu suchen")
+    p.add_argument("-o", type=Path, required=True)
+    p.add_argument("--at", default="0", help="Anfang (hex)")
+    p = add("pack", cmd_pack, "Grafikpaket bauen (Mitschrift mit --dump-gfx)", None)
+    p.add_argument("dumps", nargs="*", type=Path, help="Mitschriften")
+    p.add_argument("-o", type=Path, required=True)
+    p.add_argument("--auto", action="store_true", help="Mitschrift automatisch vergroessern und packen")
+    p.add_argument("--hd", type=Path, help="bearbeitete Bilder packen; daneben liegt der Ordner orig")
+    p = add("mod", cmd_mod, "Mod anlegen, auch aus einer geaenderten Fassung des Moduls")
+    p.add_argument("changed", nargs="?", type=Path, help="geaenderte Fassung")
+    p.add_argument("-o", type=Path, required=True, help="Ordner des Mods")
+    p.add_argument("--name")
+    p.add_argument("--info")
+    p.add_argument("--pack", type=Path, help="Grafikpaket beilegen")
+    p.add_argument("--zip", action="store_true", help="ZIP zum Weitergeben schreiben")
+    p = add("gui", cmd_gui, "grafische Oberflaeche", None)
+    p.add_argument("dateien", nargs="*", type=Path)
+    p.add_argument("--root", type=Path, help="Projektordner")
     p = add("port", cmd_port, "Spiel messen und nach C uebersetzen")
     p.add_argument("-o", type=Path)
     p.add_argument("--play", action="store_true", help="selbst spielen, dabei wird gelernt")
@@ -139,13 +205,15 @@ def main(argv: list[str] | None = None) -> int:
     p = add("bundle", cmd_bundle, "alles in eine Programmdatei packen")
     p.add_argument("--learned", type=Path, required=True, help="Ordner von 'port'")
     p.add_argument("-o", type=Path, required=True)
+    p.add_argument("--profile", type=Path, help="eigenes Profil; sonst das mitgelieferte zum Spiel")
+    p.add_argument("--pack", type=Path, help="Grafikpaket")
+    p.add_argument("--demo", type=Path, help="Eingabeskript fuer die Vorfuehrung hinter dem Startmenue")
     p.add_argument("--optionen", nargs=argparse.REMAINDER, default=[], help="Startoptionen fuer das Programm (als Letztes)")
     a = ap.parse_args(argv)
     try:
-        a.run(a)
-    except (rom.RomError, port.PortError, decompile.GhidraError, OSError, ValueError) as e:
+        return a.run(a) or 0
+    except (ImportError, pack.PackError, rom.RomError, port.PortError, decompile.GhidraError, OSError, ValueError) as e:
         print(f"Fehler: {e}", file=sys.stderr)
         return 1
     except BrokenPipeError:
         return 0
-    return 0

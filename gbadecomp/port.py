@@ -18,7 +18,12 @@ from .rom import Rom
 
 RUNTIME = Path(__file__).parent / "runtime"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "gbadecomp"
-SOURCES = ["cpu.c", "bus.c", "io.c", "bios.c", "save.c", "ppu.c", "apu.c", "recomp.c", "state.c", "script.c", "video.c", "window.c", "main.c"]
+SOURCES = ["cpu.c", "bus.c", "io.c", "bios.c", "save.c", "ppu.c", "apu.c", "recomp.c", "state.c", "script.c", "video.c", "window.c", "main.c",
+           "pack.c", "profile.c", "mods.c", "saves.c", "zip.c", "learn.c", "net.c", "input.c", "menu.c"]
+TRANSLATOR = ["__init__.py", "nachbau.py", "arm.py", "explore.py", "recomp.py"]     # traegt jedes Programm in sich, siehe nachbau.py
+HEADERS = ("gba.h", "cpu.h", "translated.h", "recomp.h")
+PROFILES = Path(__file__).parent / "profiles"
+DEMOS = Path(__file__).parent / "demos"
 JOBS = max(1, (os.cpu_count() or 2) - 1)
 
 
@@ -49,7 +54,7 @@ def compile_all(units: dict[str, str], flags: list[str], jobs: int = JOBS) -> li
     cc, quick = _tool("gcc", "clang"), _tool("clang", "gcc")    # clang ist beim erzeugten Code rund ein Drittel schneller
     CACHE.mkdir(parents=True, exist_ok=True)
     common = "".join(p.read_text() for p in sorted(RUNTIME.glob("*.h")))
-    for_code = "".join((RUNTIME / n).read_text() for n in ("gba.h", "cpu.h", "translated.h", "recomp.h"))
+    for_code = "".join((RUNTIME / n).read_text() for n in HEADERS)
 
     def one(item: tuple[str, str]) -> Path:
         name, text = item
@@ -70,22 +75,28 @@ def compile_all(units: dict[str, str], flags: list[str], jobs: int = JOBS) -> li
         return list(pool.map(one, units.items()))
 
 
-def _embed_source(files: dict[str, Path], args: list[str]) -> str:
-    """C-Datei mit eingebauten Dateien (.incbin) und Startoptionen; ohne Angaben leer."""
+def _embed_source(files: dict[str, Path], args: list[str], ids: dict[str, str]) -> str:
+    """C-Datei mit eingebauten Dateien (.incbin) und Startoptionen, dazu die Werkzeuge zum Weiterlernen."""
     def text(s: str) -> str:
         return '"' + "".join(chr(b) if 32 <= b < 127 and b not in b'"\\\\?' else f"\\{b:03o}" for b in s.encode()) + '"'
 
-    out, rows = ['#include "gba.h"'], []
-    for i, (name, path) in enumerate(files.items()):
-        real = str(path.resolve())
-        if any(c in real for c in '"\\\n'):
-            raise PortError(f"Pfad mit Sonderzeichen: {real}")
-        out.append(f"/* {hashlib.sha256(path.read_bytes()).hexdigest()} */")   # Inhalt gehoert zum Cache-Schluessel
-        asm = f'.section .rodata\n.balign 16\nres{i}:\n.incbin "{real}"\nres{i}_end:\n.byte 0\n.previous\n'
-        out.append(f"__asm__({text(asm)}); extern const u8 res{i}[], res{i}_end[];")
-        rows.append(f"{{{text(name)}, res{i}, res{i}_end}}, ")
-    out.append(f"const Embedded embedded[] = {{{''.join(rows)}{{0, 0, 0}}}};")
+    out = ['#include "recomp.h"']
+
+    def table(kind: str, items: dict[str, Path]) -> None:
+        rows = []
+        for i, (name, path) in enumerate(items.items()):
+            real = str(path.resolve())
+            if any(c in real for c in '"\\\n'):
+                raise PortError(f"Pfad mit Sonderzeichen: {real}")
+            out.append(f"/* {hashlib.sha256(path.read_bytes()).hexdigest()} */")   # Inhalt gehoert zum Cache-Schluessel
+            asm = f'.section .rodata\n.balign 16\n{kind}{i}:\n.incbin "{real}"\n{kind}{i}_end:\n.byte 0\n.previous\n'
+            out.append(f"__asm__({text(asm)}); extern const u8 {kind}{i}[], {kind}{i}_end[];")
+            rows.append(f"{{{text(name)}, {kind}{i}, {kind}{i}_end}}, ")
+        out.append(f"const Embedded {kind}[] = {{{''.join(rows)}{{0, 0, 0}}}};")
+    table("embedded", files)
+    table("tools", {f"gbadecomp/{n}": RUNTIME.parent / n for n in TRANSLATOR} | {n: RUNTIME / n for n in HEADERS})
     out.append(f"const char *const embedded_args[] = {{{''.join(text(a) + ', ' for a in args)}0}};")
+    out += [f"const unsigned long long {name} = 0x{value}ull;" for name, value in ids.items()]
     return "\n".join(out) + "\n"
 
 
@@ -149,13 +160,16 @@ def translate(rom: Rom, learn: Path, log=print) -> recomp.Translator:
     return tr
 
 
-def build(exe: Path, tr: recomp.Translator | None = None, embed: str | None = None, sdl_config: Path | None = None) -> None:
+def build(exe: Path, tr: recomp.Translator | None = None, embed: tuple[dict[str, Path], list[str]] | None = None, sdl_config: Path | None = None) -> None:
     tr = tr or recomp.Translator()
     sdl = subprocess.run([str(sdl_config), "--cflags", "--static-libs"] if sdl_config else [_tool("sdl2-config"), "--cflags", "--libs"],
                          capture_output=True, text=True, check=True).stdout.split()
     code = tr.units()
     units = code | {n: (RUNTIME / n).read_text() for n in SOURCES}
-    units["embed.c"] = embed or _embed_source({}, [])
+    common = "".join(q.read_text() for q in sorted(RUNTIME.glob("*.[ch]")))
+    ids = {"runtime_id": hashlib.sha256(common.encode()).hexdigest()[:16],
+           "build_id": hashlib.sha256("\0".join([*code.values(), *((RUNTIME / h).read_text() for h in HEADERS)]).encode()).hexdigest()[:16]}
+    units["embed.c"] = _embed_source(*(embed or ({}, [])), ids)
     exe.parent.mkdir(parents=True, exist_ok=True)
     if embed is None and tr.chunks:
         src = exe.parent / "src"
@@ -166,8 +180,8 @@ def build(exe: Path, tr: recomp.Translator | None = None, embed: str | None = No
             (src / name).write_text(text)
     objs = compile_all(units, [f for f in sdl if f[:2] in ("-I", "-D")])
     tmp = exe.with_name(f".{exe.name}.{os.getpid()}")       # ein laufendes Spiel nicht ueberschreiben
-    r = subprocess.run([_tool("gcc", "clang"), *(["-s"] if embed else []), "-o", str(tmp), *map(str, objs),
-                        *[f for f in sdl if f[:2] not in ("-I", "-D")], "-lm", "-lpthread"], capture_output=True, text=True)
+    r = subprocess.run([_tool("gcc", "clang"), *(["-s"] if embed else []), "-rdynamic", "-o", str(tmp), *map(str, objs),
+                        *[f for f in sdl if f[:2] not in ("-I", "-D")], "-lm", "-lpthread", "-ldl"], capture_output=True, text=True)
     if r.returncode:
         raise PortError(r.stderr[-3000:])
     tmp.replace(exe)
@@ -205,12 +219,53 @@ def port(rom: Rom, out: Path, inputs: list[Path], frames: int, play: bool, args:
     return exe
 
 
-def bundle(rom: Rom, learned: Path, exe: Path, args: list[str], log=print) -> Path:
-    """Eine einzige Programmdatei mit Modul, Startoptionen und SDL."""
+def rom_id(data: bytes) -> str:
+    """Kennung wie in der Laufzeit; so heissen auch die Spielstaende."""
+    h = 0xCBF29CE484222325 ^ len(data)
+    for b in data[:0x100000]:
+        h = (h ^ b) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+    return f"{h:016x}"
+
+
+def profile_for(data: bytes) -> Path | None:
+    """Mitgeliefertes Profil, das dieses Modul nennt (Zeilen "id KENNUNG")"""
+    want = rom_id(data)
+    return next((p for p in sorted(PROFILES.glob("*.txt")) if f"id {want}" in p.read_text(encoding="utf-8").splitlines()), None)
+
+
+def demo_for(data: bytes) -> Path | None:
+    """Eingabeskript der Vorfuehrung hinter dem Startmenue"""
+    p = DEMOS / f"{rom_id(data)}.txt"
+    return p if p.is_file() else None
+
+
+def demo_start(script: Path) -> int:
+    """Bild, ab dem die Vorfuehrung laeuft ("BILD begin")"""
+    return next((int(z.split()[0]) for z in script.read_text().splitlines() if z.split()[1:] == ["begin"]), 0)
+
+
+def bundle(rom: Rom, learned: Path, exe: Path, args: list[str], log=print, profile: Path | None = None, pack: Path | None = None, demo: Path | None = None) -> Path:
+    """Eine einzige Programmdatei mit Modul, Profil, Grafikpaket, Vorfuehrung, Startoptionen und SDL."""
     if not list((learned / "learn").glob("*.txt")):
         raise PortError(f"{learned}/learn enthaelt keine Messlaeufe; zuerst 'gbadecomp port' ausfuehren")
     with tempfile.TemporaryDirectory() as t:
         game = Path(t) / "spiel.gba"
         game.write_bytes(rom.data)
-        build(exe, translate(rom, learned / "learn", log), _embed_source({"@/spiel.gba": game}, ["@/spiel.gba", *args]), static_sdl(log))
+        inside, opts = {"@/spiel.gba": game}, ["@/spiel.gba"]
+        for option, path in (("--profile", profile or profile_for(rom.data)), ("--pack", pack), ("--demo-input", demo or demo_for(rom.data))):
+            if path:
+                inside[f"@/{option[2:]}"] = path
+                opts += [option, f"@/{option[2:]}"]
+        tr, sdl = translate(rom, learned / "learn", log), static_sdl(log)
+        build(exe, tr, (inside, [*opts, *args]), sdl)
+        script = inside.get("@/demo-input")
+        if script and (start := demo_start(script)):
+            log(f"Vorfuehrung: spiele bis Bild {start}")
+            state = Path(t) / "anfang.state"
+            r = subprocess.run([str(exe.resolve()), "--frames", str(start), "--input", str(script.resolve()), "--save-state", str(state)], capture_output=True, text=True,
+                               env={**os.environ, "XDG_DATA_HOME": t})
+            if r.returncode or not state.is_file():
+                raise PortError(f"Vorfuehrung: {(r.stdout + r.stderr)[-500:]}")
+            inside["@/demo-state"] = state
+            build(exe, tr, (inside, [*opts, "--demo-state", "@/demo-state", *args]), sdl)
     return exe

@@ -80,6 +80,7 @@ i32 access_cost(u32 a, int wide, int seq);
 void bus_init(void);
 extern u8 code_iw[0x4000], code_ew[0x20000];    /* Halbwort gehoert zu uebersetztem oder mitgeschriebenem Code */
 int rom_load(const char *path);
+u8 *ram_at(u32 a, u32 n);                /* EWRAM und IWRAM am Bus vorbei, 0: liegt woanders */
 
 /* io.c */
 u32 io_read(u32 a);
@@ -105,6 +106,7 @@ void fifo_push(int f, u32 v);
 void fifo_timer(int timer);
 int audio_take(i16 *out, int max);
 extern int audio_on, channel_mask;
+void audio_undo(u32 *mark);      /* merkt sich die Stelle im Ton oder kehrt dorthin zurueck */
 /* bios.c */
 void swi(Cpu *c, u32 n);
 void bios_step(Cpu *c);
@@ -119,24 +121,37 @@ void eeprom_length(u32 n);
 void gpio_write(u32 a, u32 v);
 void save_open(const char *path);
 void save_flush(void);
+void save_mine(int on);         /* 0: Vorfuehrung oder fremdes Spiel, nichts auf die Platte; 1: eigenen Spielstand wieder einlegen */
+void save_keep_old(void);       /* Spielstand vor dem Laden eines Speicherplatzes beiseitelegen */
+void clock_now(void);
 u64 rom_id(void);
 extern int fixed_clock;
 /* state.c */
 int state_save(const char *path);
 int state_load(const char *path);
+int state_pack(u8 **out, size_t *n);
+int state_unpack(const u8 *d, size_t n);
+int state_fits(const u8 *d, size_t n);
 /* script.c */
 int script_load(const char *path);
 void script_step(u32 frame);
 int script_record(const char *path);
+int recording(void);
+int key_number(const char *name);       /* Bit im Tastenregister, -1: unbekannt */
 void script_note(u32 frame);
 void script_end(u32 frame);
-extern u32 script_last;
+extern u32 script_last, script_to;       /* "BILD end": hier beginnt die Vorfuehrung von vorn */
 /* main.c */
 typedef struct { const char *name; const u8 *data, *end; } Embedded;
 extern const Embedded embedded[];
 extern const char *const embedded_args[];
+extern const unsigned long long runtime_id, build_id;
 FILE *res_open(const char *path, const char *mode);
+void game_frame(u16 keys);               /* ein Bild mit diesen Tasten, samt Profil und Mods */
 const char *data_dir(void);
+extern const char *rom_path;
+void rom_title(char *out, int max);
+u8 *res_read(const char *path, size_t *n);
 #define FNV 0xCBF29CE484222325ull
 static inline u64 fnv(const void *p, size_t n, u64 h) { for (const u8 *b = p; n--; b++) h = (h ^ *b) * 0x100000001B3ull; return h; }
 #endif
