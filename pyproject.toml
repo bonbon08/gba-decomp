@@ -25,7 +25,7 @@ gbadecomp = "gbadecomp.cli:main"
 packages = ["gbadecomp"]
 
 [tool.setuptools.package-data]
-gbadecomp = ["ghidra/*.java", "runtime/*.c", "runtime/*.h", "profiles/*.txt"]
+gbadecomp = ["ghidra/*.java", "runtime/*.c", "runtime/*.h", "profiles/*.txt", "demos/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

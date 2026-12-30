@@ -4,23 +4,28 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import signal
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 try:
     from PySide6.QtCore import QLibraryInfo, QLocale, QProcess, QProcessEnvironment, QSettings, Qt, QTimer, QTranslator, QUrl
     from PySide6.QtGui import QDesktopServices, QFontDatabase, QPixmap, QTextCursor
     from PySide6.QtWidgets import (
-        QApplication, QCheckBox, QComboBox, QFileDialog, QFileSystemModel, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-        QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QTreeView, QVBoxLayout, QWidget)
+        QApplication, QCheckBox, QComboBox, QFileDialog, QFileSystemModel, QFormLayout, QGroupBox,
+        QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+        QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QTreeView,
+        QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 except ImportError as e:
     raise ImportError("Die Oberflaeche braucht PySide6: pip install -e '.[gui]'") from e
 
+from . import decompile, port, rom, sound
+
 ENDINGS = (".gba", ".agb", ".zip")
-FILTER = "GBA-Spiele (" + " ".join(f"*{e} *{e.upper()}" for e in ENDINGS) + ");;Alle Dateien (*)"
+FILTER = "GBA-Module (" + " ".join(f"*{e} *{e.upper()}" for e in ENDINGS) + ");;Alle Dateien (*)"
 IMAGES = {".png", ".gif", ".jpg", ".jpeg", ".bmp"}
 TEXTS = {".txt", ".asm", ".c", ".h", ".s", ".md", ".html", ".json"}
 TEXT_LIMIT = 1_000_000
@@ -32,10 +37,6 @@ def gbadecomp(*args) -> list[str]:
     return [sys.executable, "-u", "-P", "-m", "gbadecomp", *map(str, args)]
 
 
-def folder_name(name: str) -> str:
-    return re.sub(r"[^\w.()+-]+", "_", name).strip("._") or "spiel"
-
-
 @dataclass
 class Options:
     hd: int = 1
@@ -43,89 +44,82 @@ class Options:
     blend: bool = False
     lcd: bool = False
     raster: bool = False
+    autofire: int = 0
 
     def args(self) -> list[str]:
         return [*(["--hd", str(self.hd)] if self.hd > 1 else []), *(["--aa", str(self.aa)] if self.aa else []),
-                *(f"--{n}" for n in ("blend", "lcd", "raster") if getattr(self, n))]
+                *(f"--{n}" for n in ("blend", "lcd", "raster") if getattr(self, n)), *(["--autofire", str(self.autofire)] if self.autofire else [])]
 
 
 @dataclass
 class Game:
-    """Ordner eines Spiels unter dem Projektordner; modul.txt nennt die Datei. Liefert die Befehlszeilen."""
-    folder: Path
-
-    @property
-    def rom(self) -> Path:
-        return Path((self.folder / "modul.txt").read_text(encoding="utf-8").strip())
-
-    @rom.setter
-    def rom(self, file: Path) -> None:
-        self.folder.mkdir(parents=True, exist_ok=True)
-        (self.folder / "modul.txt").write_text(f"{file.resolve()}\n", encoding="utf-8")
+    """Modul und Ordner eines Spiels; liefert die Befehlszeilen."""
+    module: Path | None = None
+    folder: Path = Path()
+    profile: Path | None = None
 
     @property
     def exe(self) -> Path:
-        """Wie `port` es genannt hat: das Programm liegt neben dem Modul gleichen Namens"""
-        return next((p.with_suffix("") for p in sorted(self.folder.glob("*.gba")) if p.with_suffix("").is_file()), self.folder / "fehlt")
+        return self.folder / port.safe(self.module.stem)                # wie in port.port
+
+    @property
+    def pack_dir(self) -> Path:
+        return self.folder / "grafikpaket"
+
+    @property
+    def pack(self) -> Path:
+        return self.pack_dir / "pack.bin"
+
+    @property
+    def dump(self) -> Path:
+        return self.pack_dir / "mitschnitt.bin"
 
     @property
     def runs(self) -> int:
         return len(list((self.folder / "learn").glob("*.txt")))
 
-    @property
-    def pack(self) -> Path:
-        return self.folder / "grafikpaket" / "pack.bin"
-
-    @property
-    def dump(self) -> Path:
-        return self.folder / "grafikpaket" / "mitschrift.bin"
-
     def learn_playing(self) -> list[str]:
-        return gbadecomp("port", self.rom, "-o", self.folder, "--play")
+        return gbadecomp("port", self.module, "-o", self.folder, "--play")
 
     def learn_alone(self, seconds: int) -> list[str]:
-        return gbadecomp("port", self.rom, "-o", self.folder, "--frames", seconds * 60)
+        return gbadecomp("port", self.module, "-o", self.folder, "--frames", seconds * 60)
 
     def play(self, options: Options, pack: bool = False, dump: bool = False) -> list[str]:
-        from . import port
-        game = self.exe.with_name(self.exe.name + ".gba")
-        profile = port.profile_for(game.read_bytes())
-        return [str(self.exe), str(game), *(["--profile", str(profile)] if profile else []), *(["--pack", str(self.pack)] if pack else []),
+        return [str(self.exe), f"{self.exe}.gba", *(["--profile", str(self.profile)] if self.profile else []), *(["--pack", str(self.pack)] if pack else []),
                 *options.args(), *(["--dump-gfx", str(self.dump)] if dump else [])]
 
-    def bundle(self, out: Path, options: Options, pack: bool = False) -> list[str]:
-        return gbadecomp("bundle", self.rom, "--learned", self.folder, "-o", out, *(["--pack", self.pack] if pack else []), *(["--optionen", *options.args()] if options.args() else []))
+    def bundle(self, out: Path, options: Options, pack: bool = False, target: str = "") -> list[str]:
+        if target:                                                  # Vergroessern ist fuer die kleinen Geraete zu teuer
+            options = replace(options, hd=1, aa=0, blend=False, raster=False)
+        return gbadecomp("bundle", self.module, "--learned", self.folder, "-o", out, *(["--pack", self.pack] if pack else []), *(["--target", target] if target else []),
+                         *(["--optionen", *options.args()] if options.args() else []))
 
-    def sound(self) -> list[str]:
-        return gbadecomp("sound", self.rom, "-o", self.folder / "klang")
-
-    def record(self, seconds: int, stems: bool) -> list[str]:
-        return gbadecomp("record", self.rom, "-o", self.folder / "klang" / "mitschnitt.wav", "--frames", seconds * 60, *(["--stems"] if stems else []))
-
-    def analyse(self, what: str, seconds: int = 30) -> list[str]:
-        out = self.folder / "zerlegt"
+    def analyse(self, cmd: str, out: Path, seconds: int = 30) -> list[str]:
         learned = ["--learned", self.folder] if self.runs else []
-        if what == "grafik":
-            return gbadecomp("gfx", self.rom, "-o", out / "grafik")
-        if what == "speicher":
-            return gbadecomp("snapshot", self.rom, "-o", out / "laufend", "--frames", seconds * 60)
-        if what == "asm":
-            return gbadecomp("disasm", self.rom, "-o", out / "spiel.asm", *learned)
-        return gbadecomp("decompile", self.rom, "-o", out / "pseudo.c", *learned)
+        return gbadecomp(cmd, self.module, "-o", *{"disasm": [out / "spiel.asm", *learned], "decompile": [out / "spiel.c", *learned],
+                                                   "record": [out / "mitschnitt.wav", "--stems", "--frames", seconds * 60], "snapshot": [out, "--frames", seconds * 60]}.get(cmd, [out]))
 
 
-def games_in(root: Path) -> list[Game]:
-    return [Game(p.parent) for p in sorted(root.glob("*/modul.txt"), key=lambda p: p.parent.name.lower())]
-
-
-def add_files(root: Path, files: list[Path]) -> list[Game]:
-    """Legt fuer jedes Modul einen Ordner an"""
-    out = []
-    for f in sorted(files, key=lambda f: f.name.lower()):
-        g = Game(root / folder_name(f.stem))
-        g.rom = f
-        out.append(g)
+def profile_lines(profile: Path | None) -> dict[str, str]:
+    """Erste Angabe je Zeilenart eines Profils (name, info ...)."""
+    out: dict[str, str] = {}
+    for line in profile.read_text(encoding="utf-8").splitlines() if profile else []:
+        key, _, rest = line.partition(" ")
+        if key and not key.startswith("#"):
+            out.setdefault(key, rest.strip())
     return out
+
+
+def folder_name(name: str) -> str:
+    return re.sub(r"[^\w.()+-]+", "_", name).strip("._") or "spiel"
+
+
+def describe(module: Path) -> list[tuple[str, str]]:
+    """Was ueber das Modul bekannt ist, zeilenweise"""
+    r = rom.load(module)
+    songs = sum(1 for x in sound.Sappy(r.data).songs)
+    return [("Titel", r.title), ("Kennung", r.code), ("Größe", f"{len(r.data) >> 20} MB, belegt {r.used / (1 << 20):.1f} MB"), ("Spielstand", str(r.save) + (", mit Uhr" if r.clock else "")),
+            ("Klang", f"Nintendo-Treiber, {songs} Einträge" if songs else "eigener Treiber, nur Mitschnitt"), ("Kopf", "in Ordnung" if r.header_ok else "Prüfsumme falsch")]
 
 
 # -- Fenster -----------------------------------------------------------------
@@ -225,290 +219,386 @@ class Preview(QStackedWidget):
 class Window(QMainWindow):
     def __init__(self, settings: QSettings | None = None):
         super().__init__()
-        self.settings = settings or QSettings("gbadecomp", "gbadecomp")
-        self.process: QProcess | None = None
+        self.settings = settings or QSettings("gbadecomp", "gui")
         self.queue: list[list[str]] = []
-        self.done, self.cancelled, self.title, self.started = None, False, "", 0.0
-        self.timer = QTimer(self, interval=500)
-        self.timer.timeout.connect(self._tick)
+        self.done = None
+        self.process: QProcess | None = None
+        self.cancelled = False
+        self.started = 0.0
+        self.game = Game()
+        self.info: dict[str, str] = {}
+        self.problem = ""
         self.setWindowTitle("gbadecomp")
         self.setAcceptDrops(True)
-        self.work: list[QWidget] = []                 # nur bedienbar, wenn nichts laeuft
-        self.pages = QTabWidget()
-        for title, page in (("Spielen und übersetzen", self._game_page()), ("Klänge", self._sound_page()), ("Grafikpaket", self._pack_page()), ("Zerlegen", self._analysis_page())):
-            self.pages.addTab(page, title)
-        top = QSplitter(Qt.Orientation.Horizontal)
-        top.addWidget(self._list_panel())
-        top.addWidget(self.pages)
-        top.setStretchFactor(1, 1)
-        top.setSizes([280, 760])
-        both = QSplitter(Qt.Orientation.Vertical)
-        both.addWidget(top)
-        both.addWidget(self._log_panel())
-        both.setStretchFactor(0, 1)
-        both.setSizes([560, 200])
-        self.setCentralWidget(both)
+
+        self.tabs = QTabWidget()
+        for page, title in ((self._game_page(), "Spiel übersetzen"), (self._pack_page(), "Grafikpaket"), (self._analysis_page(), "Modul zerlegen")):
+            area = QScrollArea(widgetResizable=True)
+            area.setFrameShape(QScrollArea.Shape.NoFrame)
+            area.setWidget(page)
+            self.tabs.addTab(area, title)
+        upper = QSplitter(Qt.Orientation.Horizontal)
+        upper.addWidget(self._module_panel())
+        upper.addWidget(self.tabs)
+        upper.setStretchFactor(1, 1)
+        upper.setSizes([300, 760])
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.addWidget(upper)
+        split.addWidget(self._log_panel())
+        split.setStretchFactor(0, 1)
+        split.setSizes([590, 170])
+        self.setCentralWidget(split)
         self.resize(1080, 800)
         if geometry := self.settings.value("geometry"):
             self.restoreGeometry(geometry)
-        self.reload()
+        self.timer = QTimer(self, interval=1000)
+        self.timer.timeout.connect(self._tick)
+        self.add_modules([Path(p) for p in self.settings.value("modules") or [] if Path(p).is_file()])
 
-    def _button(self, text: str, slot, tip: str = "") -> QPushButton:
-        b = button(text, slot, tip)
-        self.work.append(b)
-        return b
-
-    def _list_panel(self) -> QWidget:
-        self.games = QListWidget()
-        self.games.setAccessibleName("Spieleliste")
-        self.games.currentItemChanged.connect(lambda *_: self.refresh())
-        self.games.itemDoubleClicked.connect(lambda *_: self.play())
-        self.add_button = self._button("Hinzufügen …", self.choose_files, "Module als .gba oder .zip; auch ins Fenster ziehen")
-        self.remove_button = self._button("Aus Liste nehmen", self.remove_game, "Ordner und Ergebnisse bleiben liegen")
-        self.root_edit = QLineEdit(self.settings.value("root") or str(Path.home() / "gbadecomp"))
-        self.root_edit.setAccessibleName("Projektordner")
-        self.root_edit.editingFinished.connect(self.reload)
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.addWidget(QLabel("Spiele"))
-        lay.addWidget(self.games, 1)
-        lay.addLayout(row(self.add_button, self.remove_button))
-        lay.addWidget(QLabel("Projektordner"))
-        lay.addLayout(row(self.root_edit, button("…", self.choose_root), stretch=False))
-        return w
+    # Aufbau
+    def _module_panel(self) -> QWidget:
+        self.list = QListWidget()
+        self.list.setAccessibleName("Module")
+        self.list.currentRowChanged.connect(lambda _: self.module_changed())
+        self.list.itemDoubleClicked.connect(lambda _: self.play_button.isEnabled() and self.play())
+        self.add_button = button("Hinzufügen …", self.choose_modules)
+        self.remove_button = button("Entfernen", self.remove_module, "Nur aus der Liste; Ordner und Ergebnisse bleiben liegen")
+        self.module_info = hint()
+        return group("Module", hint("Ein Eintrag je Spiel, als .gba oder .zip. Dateien lassen sich auch ins Fenster ziehen."),
+                     self.list, row(self.add_button, self.remove_button), self.module_info)
 
     def _game_page(self) -> QWidget:
-        self.state = hint()
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        self.game_info = hint()
+        self.folder_edit = QLineEdit()
+        self.folder_edit.setAccessibleName("Spielordner")
+        self.folder_edit.textEdited.connect(self._folder_edited)
+        self.folder_button = button("Wählen …", self.choose_folder)
+        self.folder_open = button("Öffnen", lambda: self.open_path(self.game.folder))
+        lay.addWidget(group("Spiel", self.game_info, row(QLabel("Ordner:"), self.folder_edit, self.folder_button, self.folder_open, stretch=False)))
+
+        self.learn_state = hint()
+        self.learn_button = button("Spielen und lernen", self.learn_playing, "Öffnet das Spiel im Fenster. Danach wird der gelaufene Code übersetzt.")
+        self.alone_button = button("Ohne Fenster lernen", self.learn_alone, "Lässt das Spiel mit zufälligen Tasten laufen.")
+        self.seconds = QSpinBox(minimum=10, maximum=3600, value=60, suffix=" s Spielzeit")
+        self.seconds.setAccessibleName("Dauer ohne Fenster")
+        lay.addWidget(group("1. Lernen und übersetzen", hint("Spiele möglichst viel vom Spiel und schließe dann sein Fenster. Jeder weitere Lauf ergänzt das Gelernte."),
+                            row(self.learn_button, self.alone_button, self.seconds), self.learn_state))
+
         self.hd = QComboBox()
-        for n in (1, 2, 3, 4, 6, 8):
-            self.hd.addItem("Original" if n == 1 else f"{n}fach", n)
+        for n in range(1, 9):
+            self.hd.addItem("Original" if n == 1 else f"{n}-fach", n)
         self.aa = QComboBox()
         for n in (0, 2, 4, 8, 16):
-            self.aa.addItem("aus" if not n else f"{n}x", n)
-        self.blend, self.lcd, self.raster, self.use_pack = (QCheckBox(t) for t in ("Farbverläufe glätten", "Blasse LCD-Farben", "Bildpunktraster", "Grafikpaket"))
-        self.seconds = QSpinBox(minimum=5, maximum=3600, value=60, suffix=" s")
-        self.play_button = self._button("Starten", self.play)
-        self.learn_button = self._button("Spielen und lernen", self.learn_playing, "Alles, was dabei läuft, wird danach nach C übersetzt")
-        self.alone_button = self._button("Ohne Fenster lernen", self.learn_alone)
-        self.bundle_button = self._button("Programmdatei bauen …", self.bundle)
-        self.folder_button = button("Ordner öffnen", lambda: self.game and self.open_path(self.game.folder))
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.addWidget(self.state)
-        lay.addWidget(group("Übersetzen", hint("Je mehr vom Spiel beim Lernen zu sehen war, desto mehr ist übersetzt; den Rest rechnet der eingebaute Interpreter. "
-                                              "Zum Beenden das Spielfenster schließen, nicht „Abbrechen“ drücken."),
-                            row(self.learn_button, self.alone_button, self.seconds)))
-        lay.addWidget(group("Spielen", row(QLabel("Auflösung"), self.hd, QLabel("Kanten glätten"), self.aa),
-                            row(self.blend, self.lcd, self.raster, self.use_pack),
-                            hint("Tasten: Pfeile, X = A, Y oder Z = B, A und S = L und R, Enter = Start, Rücktaste = Select, F12 = Einstellungen. Was dort geändert wurde, geht dieser Auswahl vor."), row(self.play_button)))
-        lay.addWidget(group("Einzelne Programmdatei", hint("Eine einzelne Programmdatei mit dem Spiel darin. Nur für den eigenen Gebrauch."), row(self.bundle_button, self.folder_button)))
+            self.aa.addItem(f"{n}-fach" if n else "aus", n)
+        self.autofire = QSpinBox(maximum=25, suffix=" Schüsse/s", specialValueText="aus")
+        self.blend = QCheckBox("Stufenlose Farbverläufe")
+        self.lcd = QCheckBox("Blasse LCD-Farben")
+        self.raster = QCheckBox("Bildpunktraster")
+        self.use_pack = QCheckBox("Grafikpaket verwenden")
+        form = QFormLayout()
+        form.addRow("Auflösung:", self.hd)
+        form.addRow("Kantenglättung:", self.aa)
+        form.addRow("Dauerfeuer:", self.autofire)
+        form.addRow(row(self.blend, self.lcd, self.raster, self.use_pack))
+        self.play_button = button("Spiel starten", self.play)
+        self.play_note = hint("Wurden im Spiel mit F12 eigene Bildeinstellungen gespeichert, gehen sie diesen vor.")
+        lay.addWidget(group("2. Einstellen und spielen", form, row(self.play_button), self.play_note))
+
+        self.bundle_button = button("Programmdatei bauen …", self.bundle)
+        self.target = QComboBox()
+        for text, name in (("diesen PC", ""), ("Raspberry Pi (32 Bit)", "pi"), ("RG350M", "rg350"), ("Nintendo Switch (Homebrew)", "switch")):
+            self.target.addItem(text, name)
+        self.target.setToolTip("Voraussetzungen und Bedienung: docs/DEVICES.md. Vergrößerung und Kantenglättung bleiben auf den Geräten aus.")
+        lay.addWidget(group("3. Alles in eine Datei packen", hint("Modul, Profil, Einstellungen und SDL in einem Programm. Beim ersten Mal wird SDL geladen und gebaut. "
+                            "Die Datei enthält das Spiel und darf nicht weitergegeben werden."), row(QLabel("Für:"), self.target, self.bundle_button)))
         lay.addStretch(1)
-        return w
-
-    def _files_view(self) -> tuple[QTreeView, QFileSystemModel, Preview, QSplitter]:
-        model = QFileSystemModel(self)
-        view = QTreeView()
-        view.setModel(model)
-        for i in (1, 2, 3):
-            view.hideColumn(i)
-        view.setHeaderHidden(True)
-        preview = Preview()
-        view.selectionModel().currentChanged.connect(lambda i, _: preview.show_file(Path(model.filePath(i))))
-        view.doubleClicked.connect(lambda i: self.open_path(Path(model.filePath(i))))
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(view)
-        split.addWidget(preview)
-        split.setStretchFactor(1, 1)
-        split.setSizes([260, 480])
-        return view, model, preview, split
-
-    def _sound_page(self) -> QWidget:
-        self.sound_seconds = QSpinBox(minimum=10, maximum=3600, value=120, suffix=" s")
-        self.stems = QCheckBox("Kanäle einzeln")
-        self.sound_button = self._button("Lieder und Samples herausholen", lambda: self.sound(False), "MIDI und WAV; nur bei Spielen mit dem Klangtreiber von Nintendo")
-        self.sound_play_button = self._button("Mitschneiden", lambda: self.sound(True), "Das Spiel läuft ohne Fenster, der Ton wird aufgenommen")
-        self.sound_view, self.sound_model, self.sound_preview, split = self._files_view()
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.addWidget(hint("Musik als MIDI, Samples und Mitschnitte als WAV. Eine WAV-Datei anklicken spielt sie ab."))
-        lay.addLayout(row(self.sound_button, self.sound_play_button, self.sound_seconds, self.stems))
-        lay.addWidget(split, 1)
-        return w
+        return page
 
     def _pack_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
         self.pack_state = hint()
-        self.dump_button = self._button("1. Spielen und Grafik mitschneiden", self.dump_graphics)
-        self.auto_button = self._button("2. Automatisch vergrößern und packen", self.pack_auto)
-        self.images_button = self._button("Bilder zum Bearbeiten ablegen", self.pack_images)
-        self.build_button = self._button("Bearbeitete Bilder packen", self.pack_build)
-        w = QWidget()
-        lay = QVBoxLayout(w)
+        self.dump_button = button("Spielen und mitschneiden", self.dump_graphics)
+        self.auto_button = button("4x-Fassung erzeugen", self.pack_auto, "Schreibt zu jeder Grafik eine vergrößerte Fassung nach hd/")
+        self.pack_open = button("Bilderordner öffnen", lambda: self.open_path(self.game.pack_dir / "hd"))
+        self.pack_button = button("Paket bauen", self.pack_build)
         lay.addWidget(self.pack_state)
-        lay.addWidget(group("Automatisch", row(self.dump_button, self.auto_button)))
-        lay.addWidget(group("Von Hand", hint("Die Bilder in „hd“ lassen sich mit jedem Malprogramm ändern; Größe und Namen beibehalten."), row(self.images_button, self.build_button)))
+        lay.addWidget(group("1. Grafiken mitschneiden", hint("Startet das übersetzte Spiel und sammelt die Grafiken, die es zeichnet. Danach das Spielfenster schließen."), row(self.dump_button)))
+        lay.addWidget(group("2. Vergrößern und bearbeiten", hint("Die Bilder in hd/ lassen sich mit jedem Malprogramm bearbeiten. Name und Größe müssen gleich bleiben."), row(self.auto_button, self.pack_open)))
+        lay.addWidget(group("3. Paket bauen", hint("Danach auf der Seite „Spiel übersetzen“ einschalten."), row(self.pack_button)))
         lay.addStretch(1)
-        return w
+        return page
 
     def _analysis_page(self) -> QWidget:
-        self.gfx_button = self._button("Gepackte Grafik", lambda: self.analyse("grafik"))
-        self.asm_button = self._button("Assembler", lambda: self.analyse("asm"))
-        self.c_button = self._button("Pseudo-C (Ghidra)", lambda: self.analyse("c"))
-        self.memory_button = self._button("Laufendes Spiel", lambda: self.analyse("speicher"), "Lässt das Spiel laufen und legt Ebenen, Figuren und Kacheln ab")
-        self.analysis_seconds = QSpinBox(minimum=1, maximum=3600, value=30, suffix=" s")
-        self.view, self.model, self.preview, split = self._files_view()
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.addLayout(row(self.gfx_button, self.asm_button, self.c_button, self.memory_button, QLabel("nach"), self.analysis_seconds))
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        self.analysis_info = hint()
+        lay.addWidget(self.analysis_info)
+        self.analysis_buttons = {}
+        jobs = (("gfx", "Gepackte Bilder", "Alle gepackten Grafiken im Modul als PNG"), ("sound", "Lieder und Samples", "MIDI und WAV beim Klangtreiber von Nintendo"),
+                ("snapshot", "Laufendes Spiel", "Lässt das Spiel laufen und legt Ebenen, Figuren und Kacheln ab"), ("record", "Mitschnitt", "Lässt das Spiel laufen und nimmt jeden Tonkanal als WAV auf"),
+                ("disasm", "Assembler", "Listing des ganzen Moduls"), ("decompile", "Pseudo-C", "Über Ghidra, kann lange dauern"))
+        for cmd, title, tip in jobs:
+            self.analysis_buttons[cmd] = button(title, lambda cmd=cmd: self.analyse(cmd), tip)
+        self.run_seconds = QSpinBox(minimum=1, maximum=3600, value=30, suffix=" s laufen lassen")
+        self.run_seconds.setAccessibleName("Laufzeit")
+        all_buttons = list(self.analysis_buttons.values())
+        lay.addLayout(row(*all_buttons[:3]))
+        lay.addLayout(row(*all_buttons[3:], self.run_seconds))
+        try:
+            decompile.find_ghidra()
+            self.ghidra = True
+        except decompile.GhidraError:
+            self.ghidra = False
+            self.analysis_buttons["decompile"].setToolTip("Ghidra wurde nicht gefunden (GHIDRA_INSTALL_DIR setzen)")
+
+        self.content = QTreeWidget()
+        self.content.setHeaderLabels(["Im Modul", ""])
+        self.content.setColumnWidth(0, 160)
+        self.content.setRootIsDecorated(False)
+        self.files = QFileSystemModel(self)
+        self.results = QTreeView()
+        self.results.setModel(self.files)
+        for col in (2, 3):
+            self.results.hideColumn(col)
+        self.results.setColumnWidth(0, 200)
+        self.results.selectionModel().currentChanged.connect(lambda new, _: self.preview.show_file(Path(self.files.filePath(new))))
+        self.preview = Preview()
+        self.view_button = button("Ungepackte Grafik suchen", self.view_raw, "Öffnet das Modul als Kachelbogen im Browser")
+        self.extern_button = button("Extern öffnen", lambda: self.preview.path and self.open_path(self.preview.path))
+        self.result_open = button("Ordner öffnen", lambda: self.open_path(self.analysis_dir()))
+        lower = QSplitter(Qt.Orientation.Horizontal)
+        lower.addWidget(self.results)
+        lower.addWidget(self.preview)
+        lower.setSizes([300, 420])
+        box = group("Ergebnisse", lower, row(self.view_button, self.extern_button, self.result_open))
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.addWidget(self.content)
+        split.addWidget(box)
+        split.setSizes([150, 350])
         lay.addWidget(split, 1)
-        return w
+        return page
 
     def _log_panel(self) -> QWidget:
         self.log = QPlainTextEdit(readOnly=True, maximumBlockCount=20000)
         self.log.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         self.log.setAccessibleName("Protokoll")
-        self.status = hint("Bereit")
-        self.busy = QProgressBar(maximum=0, textVisible=False)
-        self.busy.setMaximumWidth(120)
+        self.status = QLabel("Bereit")
+        self.progress = QProgressBar(maximum=0, textVisible=False, maximumWidth=160)
+        self.progress.hide()
         self.cancel_button = button("Abbrechen", self.cancel)
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        top = row(self.busy, self.cancel_button, stretch=False)
-        top.insertWidget(0, self.status, 1)
-        lay.addLayout(top)
-        lay.addWidget(self.log, 1)
-        return w
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.addLayout(row(self.progress, self.status))
+        lay.itemAt(0).layout().addWidget(self.cancel_button)
+        lay.addWidget(self.log)
+        return box
 
-    # -- Liste
-    @property
-    def root(self) -> Path:
-        return Path(self.root_edit.text()).expanduser()
+    # Module
+    def modules(self) -> list[Path]:
+        return [Path(self.list.item(i).data(Qt.ItemDataRole.UserRole)) for i in range(self.list.count())]
 
-    @property
-    def game(self) -> Game | None:
-        item = self.games.currentItem()
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
+    def choose_modules(self) -> None:
+        names, _ = QFileDialog.getOpenFileNames(self, "Module wählen", self.settings.value("last_dir", str(Path.home())), FILTER)
+        if names:
+            self.settings.setValue("last_dir", str(Path(names[0]).parent))
+            self.add_modules([Path(n) for n in names])
 
-    def reload(self, select: str = "") -> None:
-        self.settings.setValue("root", str(self.root))
-        select = select or (self.game.folder.name if self.game else "")
-        self.games.clear()
-        for g in games_in(self.root):
-            item = QListWidgetItem(g.folder.name)
-            item.setData(Qt.ItemDataRole.UserRole, g)
-            self.games.addItem(item)
-            if g.folder.name == select:
-                self.games.setCurrentItem(item)
-        if self.games.count() and not self.game:
-            self.games.setCurrentRow(0)
-        self.refresh()
+    def add_modules(self, paths: list[Path]) -> None:
+        if self.process:
+            return
+        for p in (p.resolve() for p in paths):
+            if p.suffix.lower() not in ENDINGS or not p.is_file():
+                self._write(f"{p.name}: kein GBA-Modul\n")
+            elif p not in self.modules():
+                item = QListWidgetItem(p.stem)
+                item.setData(Qt.ItemDataRole.UserRole, str(p))
+                item.setToolTip(str(p))
+                self.list.addItem(item)
+        self.settings.setValue("modules", [str(p) for p in self.modules()])
+        if self.list.currentRow() < 0:
+            self.list.setCurrentRow(0)
+        self.module_changed()
 
-    def choose_files(self) -> None:
-        files, _ = QFileDialog.getOpenFileNames(self, "Spiele hinzufügen", self.settings.value("last") or str(Path.home()), FILTER)
-        if files:
-            self.settings.setValue("last", str(Path(files[0]).parent))
-            self.add([Path(f) for f in files])
-
-    def add(self, files: list[Path]) -> None:
-        good = [f for f in files if f.is_file() and f.suffix.lower() in ENDINGS]
-        for f in files:
-            if f not in good:
-                self._write(f"{f.name}: kein bekanntes Format\n")
-        if good:
-            self.reload(add_files(self.root, good)[0].folder.name)
-
-    def remove_game(self) -> None:
-        if self.game:
-            (self.game.folder / "modul.txt").unlink(missing_ok=True)
-            self.reload()
-
-    def choose_root(self) -> None:
-        if d := QFileDialog.getExistingDirectory(self, "Projektordner", str(self.root)):
-            self.root_edit.setText(d)
-            self.reload()
+    def remove_module(self) -> None:
+        if (i := self.list.currentRow()) >= 0:
+            self.list.takeItem(i)
+            self.settings.setValue("modules", [str(p) for p in self.modules()])
+            self.module_changed()
 
     def dragEnterEvent(self, e) -> None:
-        if e.mimeData().hasUrls():
+        if e.mimeData().hasUrls() and not self.process:
             e.acceptProposedAction()
 
     def dropEvent(self, e) -> None:
-        self.add([Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()])
+        self.add_modules([Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()])
+        e.acceptProposedAction()
+
+    def current(self) -> Path | None:
+        item = self.list.currentItem()
+        return Path(item.data(Qt.ItemDataRole.UserRole)) if item else None
+
+    def module_changed(self) -> None:
+        p = self.current()
+        if p != self.game.module:
+            self.game.module, self.game.profile, self.problem = p, None, ""
+            self.content.clear()
+            try:
+                if p:
+                    self.game.profile = port.profile_for(rom.load(p).data)
+                    for line in describe(p):
+                        QTreeWidgetItem(self.content, list(line))
+            except (rom.RomError, OSError, ValueError) as e:
+                self.problem = str(e)
+            self.info = profile_lines(self.game.profile)
+            folders = self.settings.value("folders") or {}
+            self.folder_edit.setText(folders.get(str(p)) or str(self.root() / folder_name(self.game.profile.stem if self.game.profile else p.stem)) if p else "")
+        self.module_info.setText(p.name if p else "")
+        self.analysis_info.setText(f"<b>{p.name}</b>" if p else "Links ein Modul hinzufügen und auswählen.")
+        self.refresh()
+
+    # Ordner
+    def root(self) -> Path:
+        return Path(self.settings.value("root", str(Path.home() / "gbadecomp")))
+
+    def _folder_edited(self, text: str) -> None:
+        folders = dict(self.settings.value("folders") or {})
+        folders[str(self.game.module)] = text.strip()
+        self.settings.setValue("folders", folders)
+        self.refresh()
+
+    def choose_folder(self) -> None:
+        if name := QFileDialog.getExistingDirectory(self, "Ordner für dieses Spiel", str(self.root() if self.root().is_dir() else Path.home())):
+            self.folder_edit.setText(name)
+            self._folder_edited(name)
+
+    def analysis_dir(self) -> Path:
+        return self.game.folder / "zerlegt"
 
     def open_path(self, path: Path) -> None:
-        if path.exists():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        if not path.exists() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.status.setText(f"{path} lässt sich nicht öffnen")
 
+    # Zustand der Bedienelemente
     def refresh(self) -> None:
-        g, busy = self.game, self.process is not None
-        for b in self.work:
-            b.setEnabled(not busy and g is not None)
-        self.add_button.setEnabled(not busy)
-        self.games.setEnabled(not busy)
-        self.busy.setVisible(busy)
-        self.cancel_button.setEnabled(busy)
-        ready = bool(g and g.exe.is_file())
-        for b in (self.play_button, self.dump_button):
-            b.setEnabled(not busy and ready)
-        self.bundle_button.setEnabled(not busy and ready and g.runs > 0)
-        packed = bool(g and g.pack.is_file())
-        dumped = bool(g and g.dump.is_file())
-        self.use_pack.setEnabled(packed)
-        self.auto_button.setEnabled(not busy and dumped)
-        self.images_button.setEnabled(not busy and dumped)
-        self.build_button.setEnabled(not busy and bool(g) and (g.pack.parent / "hd").is_dir())
-        if not g:
-            self.state.setText("Noch kein Spiel. Links auf „Hinzufügen …“ klicken oder Dateien ins Fenster ziehen.")
-            self.pack_state.setText("")
-            return
-        self.state.setText(f"<b>{g.folder.name}</b><br>" + ("" if g.rom.is_file() else "Es fehlt: ") + g.rom.name + "<br>"
-                           + (f"Übersetzt aus {g.runs} {'Messlauf' if g.runs == 1 else 'Messläufen'}." if ready and g.runs else "Noch nicht übersetzt."))
-        self.pack_state.setText("Paket vorhanden; auf der ersten Seite einschalten." if packed else "Mitschrift vorhanden." if dumped else "Noch keine Mitschrift." if ready else "Zuerst übersetzen.")
-        for view, model, folder in ((self.sound_view, self.sound_model, g.folder / "klang"), (self.view, self.model, g.folder / "zerlegt")):
-            view.setEnabled(folder.is_dir())
-            shown = folder if folder.is_dir() else g.folder
-            view.setRootIndex(model.setRootPath(str(shown)))
+        g, idle = self.game, self.process is None
+        text = self.folder_edit.text().strip()
+        g.folder = Path(text).expanduser().absolute() if text else Path()
+        ready = bool(g.module and text and not self.problem)
+        built = ready and g.exe.is_file()
+        if not g.module:
+            info = "Noch kein Modul ausgewählt."
+        elif self.problem:
+            info = f"Nicht lesbar: {self.problem}"
+        elif g.profile:
+            info = f"Erkannt: <b>{self.info.get('name', g.profile.stem)}</b><br>{self.info.get('info', '')}"
+        else:
+            info = "Kein Profil für dieses Modul. Ob das Spiel läuft, zeigt ein Versuch."
+        self.game_info.setText(info)
 
-    # -- Aufgaben
+        for w in (self.add_button, self.remove_button, self.list, self.folder_edit, self.folder_button):
+            w.setEnabled(idle)
+        n = g.runs if ready else 0
+        self.learn_state.setText(f"Bisherige Läufe: {n}. " + ("Übersetztes Programm vorhanden." if built else "Noch nicht übersetzt."))
+        self.learn_button.setEnabled(idle and ready)
+        self.alone_button.setEnabled(idle and ready)
+        self.seconds.setEnabled(idle and ready)
+
+        has_pack = ready and g.pack.is_file()
+        self.use_pack.setEnabled(has_pack)
+        self.play_button.setEnabled(idle and built)
+        self.bundle_button.setEnabled(idle and built and n > 0)
+
+        orig = ready and g.dump.is_file()
+        hd = ready and any((g.pack_dir / "hd").glob("*.png"))
+        self.pack_state.setText("Zuerst das Spiel übersetzen." if not built
+                                else f"Paket vorhanden: {g.pack}" if has_pack else "Mitschnitt vorhanden, noch kein Paket gebaut." if orig else "Noch kein Paket gebaut.")
+        self.dump_button.setEnabled(idle and built)
+        self.auto_button.setEnabled(idle and orig)
+        self.pack_open.setEnabled(hd)
+        self.pack_button.setEnabled(idle and hd)
+
+        disk = ready
+        for cmd, b in self.analysis_buttons.items():
+            b.setEnabled(idle and disk and (cmd != "decompile" or self.ghidra))
+        self.folder_open.setEnabled(bool(text) and g.folder.is_dir())
+        folder = self.analysis_dir()
+        found = disk and folder.is_dir()
+        self.results.setVisible(found)
+        self.result_open.setEnabled(found)
+        self.view_button.setEnabled(idle and disk)
+        self.extern_button.setEnabled(found)
+        if found and self.files.rootPath() != str(folder):
+            self.results.setRootIndex(self.files.setRootPath(str(folder)))
+            self.preview.message("Links eine Datei auswählen.")
+        elif not found:
+            self.preview.path = None
+            self.preview.message("Noch nichts herausgeholt. Oben auswählen, was gesucht wird.")
+        self.cancel_button.setEnabled(not idle)
+        self.progress.setVisible(not idle)
+
     def options(self) -> Options:
-        return Options(self.hd.currentData(), self.aa.currentData(), self.blend.isChecked(), self.lcd.isChecked(), self.raster.isChecked())
+        return Options(self.hd.currentData(), self.aa.currentData(), self.blend.isChecked(), self.lcd.isChecked(), self.raster.isChecked(), self.autofire.value())
 
     def with_pack(self) -> bool:
         return self.use_pack.isEnabled() and self.use_pack.isChecked()
 
-    def play(self) -> None:
-        if self.play_button.isEnabled():
-            self.run([self.game.play(self.options(), self.with_pack())], "Spiel läuft")
-
+    # Aktionen
     def learn_playing(self) -> None:
-        self.run([self.game.learn_playing()], "Lernen und übersetzen")
+        self.run([self.game.learn_playing()], "Lerne und übersetze (Spielfenster schließen, wenn du fertig bist)")
 
     def learn_alone(self) -> None:
-        self.run([self.game.learn_alone(self.seconds.value())], "Lernen und übersetzen")
+        self.run([self.game.learn_alone(self.seconds.value())], "Lerne und übersetze")
+
+    def play(self) -> None:
+        self.run([self.game.play(self.options(), self.with_pack())], "Spiel läuft")
 
     def bundle(self) -> None:
-        out, _ = QFileDialog.getSaveFileName(self, "Programmdatei", str(self.game.folder / f"{self.game.folder.name}-fertig"))
-        if out:
-            self.run([self.game.bundle(Path(out), self.options(), self.with_pack())], "Programmdatei bauen")
-
-    def sound(self, record: bool) -> None:
-        self.run([self.game.record(self.sound_seconds.value(), self.stems.isChecked()) if record else self.game.sound()], "Mitschneiden" if record else "Klänge herausholen")
+        name = folder_name(self.info.get("name") or self.game.module.stem) + "_komplett"
+        path, _ = QFileDialog.getSaveFileName(self, "Programmdatei speichern", str(self.game.folder / name))
+        if not path:
+            return
+        out = Path(path)
+        if out.resolve() in {self.game.exe.resolve(), self.game.module.resolve()}:
+            QMessageBox.warning(self, "Anderer Name nötig", "Diese Datei wird zum Bauen gebraucht. Bitte einen anderen Namen wählen.")
+            return
+        self.run([self.game.bundle(out, self.options(), self.with_pack(), self.target.currentData())], "Baue Programmdatei")
 
     def dump_graphics(self) -> None:
-        self.game.dump.parent.mkdir(parents=True, exist_ok=True)
-        self.run([self.game.play(Options(), dump=True)], "Grafik mitschneiden")
+        self.game.pack_dir.mkdir(parents=True, exist_ok=True)
+        self.game.dump.unlink(missing_ok=True)
+        self.run([self.game.play(self.options(), dump=True)], "Schneide Grafiken mit (danach Spielfenster schließen)")
 
     def pack_auto(self) -> None:
-        self.run([gbadecomp("pack", self.game.dump, "--auto", "-o", self.game.pack)], "Grafikpaket bauen")
-
-    def pack_images(self) -> None:
-        folder = self.game.pack.parent
-        self.run([gbadecomp("pack", self.game.dump, "-o", folder)], "Bilder ablegen", lambda: self.open_path(folder))
+        d = self.game.pack_dir
+        if any((d / "hd").glob("*.png")):
+            if QMessageBox.question(self, "Bilder ersetzen?", "In hd/ liegen schon Bilder. Neu erzeugen löscht sie, auch von Hand bearbeitete. Fortfahren?") != QMessageBox.StandardButton.Yes:
+                return
+            shutil.rmtree(d / "hd")
+        self.run([gbadecomp("pack", self.game.dump, "-o", d)], "Vergrößere Grafiken")
 
     def pack_build(self) -> None:
-        self.run([gbadecomp("pack", "--hd", self.game.pack.parent / "hd", "-o", self.game.pack)], "Grafikpaket bauen")
+        self.run([gbadecomp("pack", "--hd", self.game.pack_dir / "hd", "-o", self.game.pack)], "Baue Grafikpaket")
 
-    def analyse(self, what: str) -> None:
-        self.run([self.game.analyse(what, self.analysis_seconds.value())], "Zerlegen")
+    def analyse(self, cmd: str) -> None:
+        out = self.analysis_dir() / {"gfx": "bilder", "sound": "klang", "snapshot": "laufend", "record": "mitschnitt", "disasm": "asm", "decompile": "c"}[cmd]
+        out.mkdir(parents=True, exist_ok=True)
 
+        def done() -> None:
+            n = sum(p.is_file() for p in out.rglob("*"))
+            self.status.setText(f"{self.analysis_buttons[cmd].text()} fertig: " + (f"{n} Dateien in {out}" if n else "nichts gefunden"))
+            self._write(f"-> {n} Dateien in {out}\n" if n else "-> Nichts gefunden. Das ist kein Fehler: Das Modul enthaelt nichts in einem bekannten Format.\n")
+            self.results.setCurrentIndex(self.files.index(str(out)))
+            self.results.expand(self.files.index(str(out)))
+        self.run([self.game.analyse(cmd, out, self.run_seconds.value())], f"{self.analysis_buttons[cmd].text()}: {self.game.module.name}", done)
+
+    def view_raw(self) -> None:
+        out = self.analysis_dir() / "kacheln.html"
+        self.run([gbadecomp("view", self.game.module, "-o", out)], "Erzeuge Ansicht", lambda: self.open_path(out))
+
+    # Prozesse
     def run(self, commands: list[list[str]], title: str, done=None) -> None:
         if self.process:
             return
@@ -597,18 +687,18 @@ class Window(QMainWindow):
         e.accept()
 
 
-def main(files: list[Path] | None = None, root: Path | None = None) -> int:
+def main(modules: list[Path] | None = None, root: Path | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("gbadecomp")
     app.setDesktopFileName("gbadecomp")
     german = QTranslator(app)                       # Knoepfe und Spalten von Qt wie der Rest auf Deutsch
     if german.load(QLocale("de"), "qtbase", "_", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
         app.installTranslator(german)
-    settings = QSettings("gbadecomp", "gbadecomp")
+    settings = QSettings("gbadecomp", "gui")
     if root:
         settings.setValue("root", str(root.resolve()))
     w = Window(settings)
     w.show()
-    if files:
-        w.add([Path(f) for f in files])
+    if modules:
+        w.add_modules([Path(p) for p in modules])
     return app.exec()

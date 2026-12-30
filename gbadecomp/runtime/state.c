@@ -1,6 +1,7 @@
 /* Speicherstand: der ganze Zustand steckt in einer Struktur */
 #include <stdlib.h>
 #include "gba.h"
+#include "platform.h"
 #include "recomp.h"
 void gpio_show(void);
 typedef struct { char magic[8]; u64 id; u32 size, pad; } Head;
@@ -33,7 +34,7 @@ int state_save(const char *path) {
     int ok = f && fwrite(d, n, 1, f) == 1;
     if (f) ok &= !fclose(f);
     free(d);
-    return ok && !rename(tmp, path);
+    return ok && !file_replace(tmp, path);
 }
 int state_load(const char *path) {
     size_t n;

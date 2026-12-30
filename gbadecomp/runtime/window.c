@@ -7,6 +7,8 @@
 #include "ui.h"
 #include "learn.h"
 #include "net.h"
+#include "link.h"
+#include "platform.h"
 #include "profile.h"
 #include "pack.h"
 #include "video.h"
@@ -17,6 +19,9 @@ extern char **self_args;
 static SDL_AudioDeviceID dev;
 static void audio_open(void) {
     SDL_AudioSpec want = {.freq = RATE, .format = AUDIO_S16SYS, .channels = 2, .samples = 512};
+#ifdef HANDHELD
+    want.callback = old_callback();
+#endif
     if (dev) SDL_CloseAudioDevice(dev);
     dev = SDL_OpenAudioDevice(*set.audio ? set.audio : 0, 0, &want, 0, 0);
     if (!dev && *set.audio) {                 /* gespeichertes Geraet nicht da: Standardgeraet nehmen */
@@ -65,7 +70,7 @@ static void apply_window(SDL_Window *w) {
 }
 
 /* --- Speicherstaende --- */
-void state_path(int slot, char *out, size_t n) { snprintf(out, n, "%s/%016llx.%d.state", data_dir() ? data_dir() : ".", (unsigned long long)rom_id(), slot); }
+void state_path(int slot, char *out, size_t n) { snprintf(out, n, "%s/%s.%d.state", data_dir() ? data_dir() : ".", save_base(), slot); }
 int state_exists(int slot) { char p[1200]; struct stat s; state_path(slot, p, sizeof p); return !stat(p, &s); }
 void state_label(int slot, char *out, size_t n) {
     char p[1200], when[40];
@@ -119,6 +124,8 @@ static void demo_frame(void) {
     if (demo_on) { m.keys = script_keys; script_step(m.frame); script_keys = m.keys; }
     game_frame(script_keys);
 }
+static int linked(void) { return link_state == LINK_ON; }
+static int hang_up(void) { SDL_PumpEvents(); return SDL_HasEvent(SDL_QUIT); }          /* waehrend auf den anderen GBA gewartet wird */
 static void begin_game(void) { save_mine(1); machine_reset(); profile_reset(); script_keys = 0; if (dev) SDL_ClearQueuedAudio(dev); }
 
 /* --- Vor dem Spiel: einbauen, was der Interpreter beim letzten Mal ausfuehren musste. 0: Fenster geschlossen --- */
@@ -195,7 +202,10 @@ static void saved_view(void) {
     if (set.blend >= 0) blend = set.blend;
 }
 int window_main(const char *title) {
+#ifdef SDL_HINT_APP_NAME
     SDL_SetHint(SDL_HINT_APP_NAME, "gbadecomp");
+#endif
+    link_idle = hang_up;
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     if (SDL_InitSubSystem(SDL_INIT_AUDIO)) fprintf(stderr, "Ton: %s\n", SDL_GetError());
     if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER)) fprintf(stderr, "Controller: %s\n", SDL_GetError());
@@ -204,11 +214,14 @@ int window_main(const char *title) {
     if (ui_script && !(ui_file = fopen(ui_script, "r"))) { perror(ui_script); return 1; }
     int hurry = ui_file != 0;                  /* beim Pruefen nicht auf die Uhr warten */
     char head[400];
-    snprintf(head, sizeof head, "%s - F12: Einstellungen", title);
+    snprintf(head, sizeof head, "%s - " MENU_KEY ": Einstellungen", title);
     SDL_Window *w = SDL_CreateWindow(head, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 640, SDL_WINDOW_RESIZABLE);
     SDL_Renderer *r = w ? SDL_CreateRenderer(w, -1, 0) : 0;
     if (!r) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     ui_init(r);
+#ifdef HANDHELD
+    set.fullscreen = 1;
+#endif
     if (set.fullscreen) apply_window(w);
     if (keep_learning && set.learn) {
         if (!learn_screen(r)) { SDL_Quit(); return 0; }
@@ -222,7 +235,7 @@ int window_main(const char *title) {
     unsaved = 1;
     if (start_menu && set.start) { if (demo_input) script_load(demo_input); menu_start(); demo_begin(); }
     else unsaved = !window_scripted;
-    int run = 1, loops = 0, reload = 0;
+    int run = 1, loops = 0, reload = 0, dropped = 0;        /* dropped: nicht gezeichnete Bilder in Folge */
 #define DO(what) do { \
         switch (what) { \
         case DO_CLOSE: menu_open = 0; input_release(); break; \
@@ -231,7 +244,7 @@ int window_main(const char *title) {
             if (net_state == NET_PLAYING) net_start((NetRules){.turns = turn_times[set.turns]}, 0); else begin_game(); \
             break; \
         case DO_PLAY: input_release(); unsaved = 1; played = 0; menu_open = starting = shown = 0; begin_game(); break; \
-        case DO_TITLE: input_release(); keep_state(); net_leave(); was = NET_OFF; menu_start(); demo_begin(); if (dev) SDL_ClearQueuedAudio(dev); break; \
+        case DO_TITLE: input_release(); link_leave(); keep_state(); net_leave(); was = NET_OFF; menu_start(); demo_begin(); if (dev) SDL_ClearQueuedAudio(dev); break; \
         case DO_NET: { \
             int slot_ = menu_from(); \
             begin_game(); \
@@ -245,6 +258,7 @@ int window_main(const char *title) {
         case DO_MENU: input_release(); menu_show(); if (dev) SDL_ClearQueuedAudio(dev); break; \
         case DO_SAVE: case DO_LOAD: case DO_CONTINUE: \
             if (net_state == NET_PLAYING) { tell("Speicherstände gehen im Netzwerkspiel nicht", 100); break; } \
+            if (linked()) { tell("Mit eingestecktem Linkkabel gehen keine Speicherstände", 100); break; } \
             if (starting) { \
                 input_release(); begin_game(); \
                 if (state_action(0, (what) == DO_CONTINUE ? 0 : set.slot)) { menu_open = starting = 0; shown = 1000; input_release(); } else { demo_begin(); menu_note(toast); toast_left = 0; } \
@@ -268,7 +282,7 @@ int window_main(const char *title) {
         }
         if (*ui_drop) {
             if (starting && net_state == NET_OFF) { todo = menu_drop(ui_drop); DO(todo); }
-            else tell("Spielstände und Mods nimmt das Startmenü an: F12, „Zum Startmenü“", 250);
+            else tell("Spielstände und Mods nimmt das Startmenü an: " MENU_KEY ", „Zum Startmenü“", 250);
             *ui_drop = 0;
         }
         todo = menu_open ? menu_tick() : input_poll();
@@ -281,10 +295,12 @@ int window_main(const char *title) {
             menu_open = starting = shown = 0;
             input_release();
             if (dev) SDL_ClearQueuedAudio(dev);
-            snprintf(s, sizeof s, "Netzwerkspiel: du bist Spieler %d von %d · F12: Menü", net_seat + 1, net_players());
+            snprintf(s, sizeof s, "Netzwerkspiel: du bist Spieler %d von %d · " MENU_KEY ": Menü", net_seat + 1, net_players());
             tell(s, 250);
         }
+        if (!starting && net_state == NET_OFF) link_poll();
         const char *news = net_message();
+        if (!news) news = link_message();
         if (news) tell(news, 200);
         if (was == NET_PLAYING && net_state != NET_PLAYING) { input_release(); menu_start(); demo_begin(); }
         if (menu_open && news) { menu_note(news); toast_left = 0; }
@@ -296,12 +312,12 @@ int window_main(const char *title) {
             moved = net_advance();
             if (late > 30 && moved) { late = 0; audio_drop(); net_advance(); }
         } else if (starting) { demo_frame(); moved = 1; }
-        else if (!menu_open || !t) {          /* im Menue steht das Spiel still */
+        else if (!menu_open || !t || link_state) {          /* im Menue steht das Spiel still */
             m.keys = script_keys; script_step(m.frame); script_keys = m.keys;
-            m.keys |= input_keys;
+            if (!menu_open) m.keys |= input_keys;
             script_note(m.frame);
             game_frame(m.keys);
-            fast = input_warp;
+            fast = input_warp && !link_state;
             moved = 1;
             if (++played % 60 == 0) save_flush();
         }
@@ -311,7 +327,8 @@ int window_main(const char *title) {
             audio_drop();
             due = now;
             if (now - drawn < freq / 30) continue;
-        } else audio_frame(menu_open && !starting && net_state != NET_PLAYING);
+        } else audio_frame(menu_open && !starting && net_state != NET_PLAYING && !link_state);
+        if (!no_picture) {
         static u32 *px; static int pw, ph;
         int some = moved || menu_open;       /* im Menue koennen sich die Bildeinstellungen aendern */
         if (some || !t) video_image(&px, &pw, &ph);
@@ -332,26 +349,37 @@ int window_main(const char *title) {
         else if (toast_left) { toast_left--; ui_banner(r, toast); }
         else if (net_turn() >= 0 && !(net_frame() / 120 % 4)) { char s_[80]; if (net_turn() == net_seat) snprintf(s_, sizeof s_, "Du steuerst"); else snprintf(s_, sizeof s_, "Spieler %d steuert", net_turn() + 1); ui_banner(r, s_); }
         else if (net_lag() > 700) ui_banner(r, "Warte auf die Mitspieler ...");
-        else if (m.crashed) ui_banner(r, "Das Programm ist stehengeblieben · F12: Neu starten oder Stand laden");
+        else if (m.crashed) ui_banner(r, "Das Programm ist stehengeblieben · " MENU_KEY ": Neu starten oder Stand laden");
         else if (profile_hint()) ui_banner(r, profile_hint());
         else if (shown < 500 && *game.info) ui_banner(r, game.info);
-        else if (shown < 400) ui_banner(r, "Pfeile · X: A · Y/Z: B · A/S: L/R · Enter: Start · Rücktaste: Select · F5/F7: Stand · Tab: vorspulen · F12: Menü");
+        else if (shown < 400) ui_banner(r,
+#if defined(HANDHELD) || defined(__SWITCH__)
+            "Knöpfe wie beschriftet · " MENU_KEY ": Menü, dort auch Speichern"
+#else
+            "Pfeile · X: A · Y/Z: B · A/S: L/R · Enter: Start · Rücktaste: Select · F5/F7: Stand · Tab: vorspulen · F12: Menü"
+#endif
+            );
         if (hurry) ui_replay(r, loops);        /* Bildschirmfotos vor dem Umschalten */
         SDL_RenderPresent(r);
         drawn = now;
+        }
         if (hurry) { if (net_state != NET_OFF || menu_open) SDL_Delay(1); continue; }
         due += freq * FRAME_CYCLES / CLOCK;
         now = SDL_GetPerformanceCounter();
+        /* Rechner zu langsam: Bilder auslassen statt das Spiel zu bremsen, hoechstens drei hintereinander */
+        no_picture = now > due + freq / 50 && dropped < 3 && t && !menu_open && net_state == NET_OFF;
+        dropped = no_picture ? dropped + 1 : 0;
         if (now > due + freq / 5) due = now;   /* zu weit zurueck: nicht nachholen */
         while ((now = SDL_GetPerformanceCounter()) < due) SDL_Delay((due - now) * 1000 / freq > 1 ? (due - now) * 1000 / freq - 1 : 0);
     }
     keep_state();
     net_leave();
+    link_leave();
     learn_save();
     if (dev) SDL_CloseAudioDevice(dev);
     SDL_Quit();
     if (reload && !hurry) {                    /* Mods wirken von Anfang an: Programm noch einmal beginnen */
-        execv("/proc/self/exe", self_args);
+        platform_again(self_args);
         perror("Neuladen");
     }
     return 0;

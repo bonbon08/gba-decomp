@@ -1,0 +1,96 @@
+# kirby_amazing_mirror
+200 tap start
+300 tap a
+400 tap a
+500 tap start
+600 tap a
+700 tap a
+800 tap start
+900 tap a
+950 begin
+1000 right
+1010 right
+1045 right a
+1059 right
+1102 right a
+1124 right
+1181 right a
+1193 right
+1243 right a
+1258 right
+1290 right a
+1310 right
+1365 right a
+1387 right
+1416 right a
+1430 right
+1483 right a
+1495 right
+1557 right b
+1581 right
+1638 right a
+1662 right
+1683 right a
+1702 right
+1760 right a
+1786 right
+1830 right a
+1856 right
+1903 right a
+1927 right
+1983 right a
+2009 right
+2037 right b
+2049 right
+2077 right a
+2093 right
+2156 right a
+2178 right
+2217 right a
+2242 right
+2286 right a
+2306 right
+2363 right a
+2378 right
+2419 right a
+2445 right
+2466 right b
+2489 right
+2529 right b
+2552 right
+2613 right a
+2638 right
+2694 right a
+2707 right
+2731 right a
+2753 right
+2803 right a
+2827 right
+2851 right a
+2865 right
+2886 right a
+2910 right
+2956 right b
+2977 right
+3036 right a
+3059 right
+3116 right a
+3142 right
+3179 right a
+3191 right
+3230 right a
+3243 right
+3301 right a
+3316 right
+3362 right a
+3378 right
+3407 right a
+3432 right
+3473 right a
+3487 right
+3531 right a
+3556 right
+3609 right a
+3634 right
+3692 right a
+3700 end

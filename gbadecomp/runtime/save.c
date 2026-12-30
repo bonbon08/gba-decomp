@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include "gba.h"
+#include "platform.h"
 static char file[1200];
 static u16 gpio_rom[3];
 static int has_rtc, mine = 1;
@@ -21,9 +22,14 @@ void save_detect(void) {
     clock_now();
 }
 /* Ortszeit, damit im Netzwerkspiel alle dieselbe Uhr sehen */
+static i64 zone(time_t t) {             /* Ortszeit minus Weltzeit; tm_gmtoff gibt es nicht ueberall */
+    struct tm g = *gmtime(&t);
+    g.tm_isdst = localtime(&t)->tm_isdst;
+    return t - mktime(&g);
+}
 void clock_now(void) {
     time_t t = time(0);
-    m.clock_base = fixed_clock ? 1767265200 : t + localtime(&t)->tm_gmtoff - (i64)(m.frame * (u64)FRAME_CYCLES / CLOCK);
+    m.clock_base = fixed_clock ? 1767265200 : t + zone(t) - (i64)(m.frame * (u64)FRAME_CYCLES / CLOCK);
 }
 u64 rom_id(void) { return id; }
 static u32 save_size(void) { return m.save_type == SAVE_FLASH128 ? 0x20000 : m.save_type == SAVE_FLASH64 ? 0x10000 : m.save_type == SAVE_SRAM ? 0x8000 : m.save_type == SAVE_EEPROM ? m.ee_bits == 6 ? 512 : 8192 : 0; }
@@ -42,7 +48,7 @@ void save_flush(void) {
     FILE *f = fopen(tmp, "wb");
     if (!f) { perror(tmp); return; }
     int ok = fwrite(m.save, 1, save_size(), f) == save_size();
-    if (fclose(f) || !ok || rename(tmp, file)) perror(file); else m.save_dirty = 0;
+    if (fclose(f) || !ok || file_replace(tmp, file)) perror(file); else m.save_dirty = 0;
 }
 void save_mine(int on) {
     char p[1200];

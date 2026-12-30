@@ -1,6 +1,5 @@
 /* Speicher und Zugriffszeiten */
 #include <stdlib.h>
-#include <sys/mman.h>
 #include "cpu.h"
 #include "recomp.h"
 Machine m;
@@ -157,8 +156,8 @@ u8 *ram_at(u32 a, u32 n) {
 int rom_load(const char *path) {
     FILE *f = res_open(path, "rb");
     if (!f) return 0;
-    rom = mmap(0, 0x2000000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (rom == MAP_FAILED) { fclose(f); return 0; }
+    rom = calloc(1, 0x2000000);
+    if (!rom) { fclose(f); return 0; }
     rom_size = fread(rom, 1, 0x2000000, f);
     fclose(f);
     for (u32 a = (rom_size + 1) & ~1u; a < 0x2000000; a += 2) G16(rom + a) = a >> 1;

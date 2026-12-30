@@ -1,6 +1,7 @@
 /* Bildausgabe: Farben, Kanten und Farbverlaeufe glaetten, Raster */
 #include <stdlib.h>
 #include "video.h"
+int no_picture;
 int smooth, lcd, raster, blend;
 static u32 lut[32768];
 static int lut_kind = -1;

@@ -1,0 +1,54 @@
+# sonic_advance_2
+200 tap start
+300 tap a
+400 tap a
+500 tap start
+600 tap a
+700 tap a
+800 tap start
+900 tap a
+1000 tap a
+1100 tap start
+1200 tap a
+1300 tap a
+1400 tap start
+1500 tap a
+1600 tap a
+1620 begin
+1700 right
+1723 right a
+1740 right
+1770 right a
+1792 right
+1831 right a
+1846 right
+1904 right a
+1926 right
+1956 right a
+1978 right
+2023 right a
+2048 right
+2100 right a
+2120 right
+2168 right a
+2194 right
+2216 right a
+2233 right
+2282 right a
+2308 right
+2352 right a
+2378 right
+2431 right a
+2445 right
+2480 right a
+2494 right
+2534 right a
+2554 right
+2606 right a
+2626 right
+2689 right a
+2715 right
+2763 right a
+2786 right
+2839 right a
+2850 end

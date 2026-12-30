@@ -7,9 +7,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import decompile, disasm, explore, gfx, mod, pack, port, rom, sound, viewer
+from . import decompile, disasm, explore, gfx, mod, pack, port, rom, sound, targets, viewer
 
 
 def _found(r: rom.Rom, learned: Path | None) -> explore.Found:
@@ -85,10 +86,13 @@ STEMS = {"rechteck1": 1, "rechteck2": 2, "welle": 4, "rauschen": 8, "samples-a":
 
 def cmd_record(a) -> None:
     a.o.parent.mkdir(parents=True, exist_ok=True)
-    for name, bits in STEMS.items() if a.stems else [("", a.channels)]:
-        out = a.o.with_stem(f"{a.o.stem}-{name}") if name else a.o
-        _headless(a, ["--wav", str(out), "--channels", str(bits)])
-        print(f"{out}: {a.frames / 59.73:.0f} Sekunden")
+    def one(stem: tuple[str, int]) -> Path:
+        out = a.o.with_stem(f"{a.o.stem}-{stem[0]}") if stem[0] else a.o
+        _headless(a, ["--wav", str(out), "--channels", str(stem[1])])
+        return out
+    with ThreadPoolExecutor(min(3, os.cpu_count() or 1)) as pool:
+        for out in pool.map(one, STEMS.items() if a.stems else [("", a.channels)]):
+            print(f"{out}: {a.frames / 59.73:.0f} Sekunden")
 
 
 def cmd_port(a) -> None:
@@ -99,7 +103,7 @@ def cmd_port(a) -> None:
 
 
 def cmd_bundle(a) -> None:
-    exe = port.bundle(rom.load(a.modul), a.learned, a.o, a.optionen, profile=a.profile, pack=a.pack, demo=a.demo)
+    exe = port.bundle(rom.load(a.modul), a.learned, a.o, a.optionen, profile=a.profile, pack=a.pack, demo=a.demo, target=a.target)
     print(f"{exe}: {exe.stat().st_size / 1e6:.1f} MB. Enthaelt das Spiel, nicht weitergeben.")
 
 
@@ -208,11 +212,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--profile", type=Path, help="eigenes Profil; sonst das mitgelieferte zum Spiel")
     p.add_argument("--pack", type=Path, help="Grafikpaket")
     p.add_argument("--demo", type=Path, help="Eingabeskript fuer die Vorfuehrung hinter dem Startmenue")
+    p.add_argument("--target", choices=sorted(targets.TARGETS), help="fuer ein anderes Geraet: pi (Raspberry Pi, 32 Bit), rg350 (RG350M, OpenDingux), switch (Homebrew)")
     p.add_argument("--optionen", nargs=argparse.REMAINDER, default=[], help="Startoptionen fuer das Programm (als Letztes)")
     a = ap.parse_args(argv)
     try:
         return a.run(a) or 0
-    except (ImportError, pack.PackError, rom.RomError, port.PortError, decompile.GhidraError, OSError, ValueError) as e:
+    except (ImportError, pack.PackError, rom.RomError, port.PortError, targets.TargetError, decompile.GhidraError, OSError, ValueError) as e:
         print(f"Fehler: {e}", file=sys.stderr)
         return 1
     except BrokenPipeError:

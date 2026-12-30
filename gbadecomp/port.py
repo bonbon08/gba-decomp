@@ -13,13 +13,13 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import explore, recomp
+from . import explore, recomp, targets
 from .rom import Rom
 
 RUNTIME = Path(__file__).parent / "runtime"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "gbadecomp"
 SOURCES = ["cpu.c", "bus.c", "io.c", "bios.c", "save.c", "ppu.c", "apu.c", "recomp.c", "state.c", "script.c", "video.c", "window.c", "main.c",
-           "pack.c", "profile.c", "mods.c", "saves.c", "zip.c", "learn.c", "net.c", "input.c", "menu.c"]
+           "pack.c", "profile.c", "mods.c", "saves.c", "zip.c", "learn.c", "net.c", "input.c", "menu.c", "link.c", "platform.c", "oldsdl.c"]
 TRANSLATOR = ["__init__.py", "nachbau.py", "arm.py", "explore.py", "recomp.py"]     # traegt jedes Programm in sich, siehe nachbau.py
 HEADERS = ("gba.h", "cpu.h", "translated.h", "recomp.h")
 PROFILES = Path(__file__).parent / "profiles"
@@ -49,9 +49,10 @@ def _write(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
-def compile_all(units: dict[str, str], flags: list[str], jobs: int = JOBS) -> list[Path]:
+def compile_all(units: dict[str, str], flags: list[str], jobs: int | None = None, tools: list[str] | None = None) -> list[Path]:
     """Uebersetzt C-Quellen parallel; unveraenderte Dateien kommen aus dem Cache."""
     cc, quick = _tool("gcc", "clang"), _tool("clang", "gcc")    # clang ist beim erzeugten Code rund ein Drittel schneller
+    cc, quick = ([cc], [quick]) if not tools else (tools, tools)
     CACHE.mkdir(parents=True, exist_ok=True)
     common = "".join(p.read_text() for p in sorted(RUNTIME.glob("*.h")))
     for_code = "".join((RUNTIME / n).read_text() for n in HEADERS)
@@ -60,18 +61,18 @@ def compile_all(units: dict[str, str], flags: list[str], jobs: int = JOBS) -> li
         name, text = item
         code = name.startswith("code")
         opt = ["-O1"] if code else ["-O3"]
-        key = hashlib.sha256("\0".join([quick if code else cc, *(() if code else flags), *opt, for_code if code else common, text]).encode()).hexdigest()[:24]
+        key = hashlib.sha256("\0".join([*(quick if code else cc), *(() if code and not tools else flags), *opt, for_code if code else common, text]).encode()).hexdigest()[:24]
         obj = CACHE / f"{key}.o"
         if not obj.exists():
             tmp = CACHE / f"{key}.{os.getpid()}.{threading.get_ident()}.o"
-            r = subprocess.run([quick if code else cc, *opt, "-w", *flags, f"-I{RUNTIME}", "-xc", "-", "-c", "-o", str(tmp)], input=text, text=True, capture_output=True, cwd=RUNTIME)     # sonst gewinnt ein cpu.h im aktuellen Ordner
+            r = subprocess.run([*(quick if code else cc), *opt, "-w", *flags, f"-I{RUNTIME}", "-xc", "-", "-c", "-o", str(tmp)], input=text, text=True, capture_output=True, cwd=RUNTIME)     # sonst gewinnt ein cpu.h im aktuellen Ordner
             if r.returncode:
                 raise PortError(f"{name}: {r.stderr[:3000]}")
             tmp.replace(obj)
         os.utime(obj)
         return obj
 
-    with ThreadPoolExecutor(jobs) as pool:
+    with ThreadPoolExecutor(jobs or JOBS) as pool:
         return list(pool.map(one, units.items()))
 
 
@@ -160,9 +161,10 @@ def translate(rom: Rom, learn: Path, log=print) -> recomp.Translator:
     return tr
 
 
-def build(exe: Path, tr: recomp.Translator | None = None, embed: tuple[dict[str, Path], list[str]] | None = None, sdl_config: Path | None = None) -> None:
+def build(exe: Path, tr: recomp.Translator | None = None, embed: tuple[dict[str, Path], list[str]] | None = None, sdl_config: Path | None = None,
+          target: targets.Target | None = None, title: str = "") -> None:
     tr = tr or recomp.Translator()
-    sdl = subprocess.run([str(sdl_config), "--cflags", "--static-libs"] if sdl_config else [_tool("sdl2-config"), "--cflags", "--libs"],
+    sdl = [] if target else subprocess.run([str(sdl_config), "--cflags", "--static-libs"] if sdl_config else [_tool("sdl2-config"), "--cflags", "--libs"],
                          capture_output=True, text=True, check=True).stdout.split()
     code = tr.units()
     units = code | {n: (RUNTIME / n).read_text() for n in SOURCES}
@@ -178,8 +180,15 @@ def build(exe: Path, tr: recomp.Translator | None = None, embed: tuple[dict[str,
             old.unlink()
         for name, text in code.items():
             (src / name).write_text(text)
-    objs = compile_all(units, [f for f in sdl if f[:2] in ("-I", "-D")])
+    objs = compile_all(units, target.cflags if target else [f for f in sdl if f[:2] in ("-I", "-D")], tools=target.cc if target else None)
     tmp = exe.with_name(f".{exe.name}.{os.getpid()}")       # ein laufendes Spiel nicht ueberschreiben
+    if target:
+        learns = "-DNO_LEARN=1" not in target.cflags
+        r = subprocess.run([*target.cc, "-s", *(["-rdynamic"] if learns else []), "-o", str(tmp), *map(str, objs), *target.libs], capture_output=True, text=True)
+        if r.returncode:
+            raise PortError(f"{target.name}: {r.stderr[-3000:]}")
+        target.finish(tmp, exe, title or exe.stem)
+        return
     r = subprocess.run([_tool("gcc", "clang"), *(["-s"] if embed else []), "-rdynamic", "-o", str(tmp), *map(str, objs),
                         *[f for f in sdl if f[:2] not in ("-I", "-D")], "-lm", "-lpthread", "-ldl"], capture_output=True, text=True)
     if r.returncode:
@@ -244,28 +253,38 @@ def demo_start(script: Path) -> int:
     return next((int(z.split()[0]) for z in script.read_text().splitlines() if z.split()[1:] == ["begin"]), 0)
 
 
-def bundle(rom: Rom, learned: Path, exe: Path, args: list[str], log=print, profile: Path | None = None, pack: Path | None = None, demo: Path | None = None) -> Path:
-    """Eine einzige Programmdatei mit Modul, Profil, Grafikpaket, Vorfuehrung, Startoptionen und SDL."""
+def title(rom: Rom, profile: Path | None) -> str:
+    """Name des Spiels aus dem Profil, sonst der Dateiname"""
+    return next((z[5:].strip() for z in profile.read_text(encoding="utf-8").splitlines() if z.startswith("name ")), rom.name) if profile else rom.name
+
+
+def bundle(rom: Rom, learned: Path, exe: Path, args: list[str], log=print, profile: Path | None = None, pack: Path | None = None, demo: Path | None = None,
+           target: str | None = None) -> Path:
+    """Eine einzige Programmdatei mit Modul, Profil, Grafikpaket, Vorfuehrung, Startoptionen und SDL. target: Geraet aus targets.py"""
     if not list((learned / "learn").glob("*.txt")):
         raise PortError(f"{learned}/learn enthaelt keine Messlaeufe; zuerst 'gbadecomp port' ausfuehren")
+    device = targets.TARGETS[target](log) if target else None
+    if device and exe.suffix != device.suffix and not exe.name.endswith(device.suffix):
+        exe = exe.with_name(exe.name + device.suffix)
+    profile, demo = profile or profile_for(rom.data), demo or demo_for(rom.data)
     with tempfile.TemporaryDirectory() as t:
         game = Path(t) / "spiel.gba"
         game.write_bytes(rom.data)
         inside, opts = {"@/spiel.gba": game}, ["@/spiel.gba"]
-        for option, path in (("--profile", profile or profile_for(rom.data)), ("--pack", pack), ("--demo-input", demo or demo_for(rom.data))):
+        for option, path in (("--profile", profile), ("--pack", pack), ("--demo-input", demo)):
             if path:
                 inside[f"@/{option[2:]}"] = path
                 opts += [option, f"@/{option[2:]}"]
-        tr, sdl = translate(rom, learned / "learn", log), static_sdl(log)
-        build(exe, tr, (inside, [*opts, *args]), sdl)
-        script = inside.get("@/demo-input")
-        if script and (start := demo_start(script)):
+        tr = translate(rom, learned / "learn", log)
+        if demo and (start := demo_start(demo)):
             log(f"Vorfuehrung: spiele bis Bild {start}")
-            state = Path(t) / "anfang.state"
-            r = subprocess.run([str(exe.resolve()), "--frames", str(start), "--input", str(script.resolve()), "--save-state", str(state)], capture_output=True, text=True,
+            here, state = Path(t) / "hier", Path(t) / "anfang.state"         # auch fuer andere Geraete auf diesem PC; Speicherstaende sind ueberall gleich
+            build(here, tr, ({}, []))
+            r = subprocess.run([str(here), str(game), "--frames", str(start), "--input", str(demo.resolve()), "--save-state", str(state)], capture_output=True, text=True,
                                env={**os.environ, "XDG_DATA_HOME": t})
             if r.returncode or not state.is_file():
                 raise PortError(f"Vorfuehrung: {(r.stdout + r.stderr)[-500:]}")
             inside["@/demo-state"] = state
-            build(exe, tr, (inside, [*opts, "--demo-state", "@/demo-state", *args]), sdl)
+            opts += ["--demo-state", "@/demo-state"]
+        build(exe, tr, (inside, [*opts, *args]), None if device else static_sdl(log), device, title(rom, profile))
     return exe

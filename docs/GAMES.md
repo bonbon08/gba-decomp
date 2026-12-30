@@ -31,11 +31,31 @@ läuft das Spiel als Vorführung und rührt den Spielstand nicht an. `--play` ü
 ## Netzwerkspiel
 
 Zwei bis vier Rechner spielen **ein gemeinsames Spiel** im Gleichschritt: Alle sehen dasselbe Bild und steuern dieselbe Figur, zugleich oder reihum. Das ist
-**kein Linkkabel**; Tauschen und Mehrspielermodi der Spiele gehen damit nicht.
+etwas anderes als das [Linkkabel](#linkkabel).
 
 Einer wählt „Mehrspieler im Netzwerk“ → „Spiel eröffnen“, legt fest, wo es losgeht und wie gesteuert wird, und startet mit „Los geht's“. Die anderen wählen das
 gefundene Spiel oder geben die Adresse ein. Alle brauchen dasselbe Modul und dieselbe Programmfassung. Gespeichert wird nur beim Gastgeber. Anschluss: TCP und
 UDP 46466, die Verbindung ist nicht verschlüsselt; nur im eigenen Netz oder über ein VPN benutzen.
+
+## Linkkabel
+
+Zwei bis vier GBAs, jeder mit **eigenem Bild und eigenem Spielstand**, für die Mehrspielermodi der Spiele und zum Tauschen. Jeder läuft in einem eigenen Fenster,
+auf demselben Rechner oder im eigenen Netz. Es müssen nicht dieselben Spiele sein, solange sie sich auch am echten Kabel verstehen.
+
+1. In allen Spielen „Spielen“ oder „Weitermachen“ wählen.
+2. In einem F12 → „Linkkabel“ → „Anbieten“; links und rechts stellen die Zahl der GBAs ein. Das ist Spieler 1.
+3. In den anderen F12 → „Linkkabel“ und das gefundene Spiel wählen oder die Adresse eingeben.
+4. Sobald alle da sind, erscheint „Linkkabel verbunden“. Jetzt im Spiel den Mehrspielermodus wählen.
+
+- Laufen zwei Fenster desselben Spiels auf einem Rechner, bekommt das zweite eigene Spielstände (`KENNUNG-2.sav`). Beide Fenster hören auf dieselben Tasten,
+  aber nur das aktive bekommt sie; Controller lassen sich je Fenster unter „Eingabe“ wählen.
+- Speicherplätze laden und Vorspulen gehen mit eingestecktem Kabel nicht. Vor dem Tauschen im Spiel speichern.
+- **Die Leitung muss schnell sein:** ein Rechner oder ein verkabeltes Netz. Über WLAN dauern Übertragungen länger; manche Spiele brechen dann mit einem Verbindungsfehler ab.
+- Anschluss: TCP und UDP 46467, nicht verschlüsselt. Nur im eigenen Netz oder über ein VPN benutzen.
+- Ohne Fenster: `--link-host ANZAHL`, `--link-join ADRESSE`, `--link-port`, dazu `--frames`.
+
+Ausprobiert ist es zu zweit mit Kirby: Nightmare in Dream Land (gemeinsam im ersten Level) und Sonic Advance 2 (Wettrennen). Nicht nachgebildet sind Spielen mit nur einem Modul (Single-Pak),
+der Funkadapter und Verbindungen zum GameCube.
 
 ## Tasten
 
@@ -88,4 +108,5 @@ Je Zeile eine Bildnummer und die ab dann gehaltenen Tasten (`a b l r start selec
 ## Eine einzige Datei
 
 `gbadecomp bundle` packt Übersetzung, Modul und SDL in ein Programm. `--pack`, `--profile` und `--demo` legen
-[Grafikpaket, Profil und Vorführung](REMASTER.md) bei, `--optionen` baut Startoptionen fest ein. Es enthält das Spiel: nicht weitergeben.
+[Grafikpaket, Profil und Vorführung](REMASTER.md) bei, `--optionen` baut Startoptionen fest ein, `--target` baut
+für [Raspberry Pi, RG350M und Switch](DEVICES.md). Es enthält das Spiel: nicht weitergeben.

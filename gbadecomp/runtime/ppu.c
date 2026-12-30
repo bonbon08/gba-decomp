@@ -1,6 +1,7 @@
 /* Bildaufbau zeilenweise. Gedrehte und gestreckte Ebenen und Figuren entstehen auf Wunsch in hoeherer Aufloesung. */
 #include "gba.h"
 #include "pack.h"
+#include "video.h"
 #define IO(a) m.io[(a) >> 1]
 #define CLEAR 0x8000u
 #define MAXW (SCREEN_W * MAX_HD)
@@ -189,7 +190,8 @@ void ppu_line(int y) {
     u32 d = IO(0), mode = d & 7;
     static const u8 has[8] = {15, 7, 12, 4, 4, 4, 0, 0}, turns[8] = {0, 4, 12, 4, 4, 4, 0, 0};
     u32 shown = d >> 8 & 15 & has[mode], turned = shown & turns[mode];
-    if (d & 0x80) for (int i = 0; i < W * S; i++) out[i] = 0x7FFF;
+    if (no_picture) ;
+    else if (d & 0x80) for (int i = 0; i < W * S; i++) out[i] = 0x7FFF;
     else {
         int fine = obj_find(y) || pack_scale;                                  /* lohnt sich die feine Aufloesung in dieser Zeile? */
         for (int n = 2; n < 4; n++) if (turned >> n & 1) {

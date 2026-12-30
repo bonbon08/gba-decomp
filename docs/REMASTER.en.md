@@ -28,7 +28,7 @@ combination is a separate image, so fades produce many. Colours are rounded to 1
 ## Profiles
 
 A profile describes a game: its name, controls and things that should happen by themselves. `--profile FILE` loads it, `bundle --profile` packs it.
-Profiles with the names of the [tested games](COMPATIBILITY.md) are included.
+Profiles and demos for the [tested games](COMPATIBILITY.md) are included.
 
 ```
 name My Game

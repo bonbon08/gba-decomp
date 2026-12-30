@@ -79,4 +79,31 @@ void menu_draw(SDL_Renderer *r);
 void state_path(int slot, char *out, size_t n);       /* 0: Weitermachen */
 int state_exists(int slot);
 void state_label(int slot, char *out, size_t n);
+#if !SDL_VERSION_ATLEAST(2, 0, 18)
+#define SDL_GetTicks64 SDL_GetTicks
+#endif
+#ifdef HANDHELD                               /* oldsdl.c */
+SDL_AudioCallback old_callback(void);
+int old_QueueAudio(SDL_AudioDeviceID dev, const void *data, u32 n);
+u32 old_GetQueuedAudioSize(SDL_AudioDeviceID dev);
+void old_ClearQueuedAudio(SDL_AudioDeviceID dev);
+u32 old_GetGlobalMouseState(int *x, int *y);
+SDL_JoystickID old_JoystickGetDeviceInstanceID(int i);
+int old_RenderCopyF(SDL_Renderer *r, SDL_Texture *t, const SDL_Rect *from, const SDL_FRect *to);
+int old_RenderFillRectF(SDL_Renderer *r, const SDL_FRect *f);
+#ifndef NO_OLDSDL
+#define SDL_QueueAudio old_QueueAudio
+#define SDL_GetQueuedAudioSize old_GetQueuedAudioSize
+#define SDL_ClearQueuedAudio old_ClearQueuedAudio
+#define SDL_GetGlobalMouseState old_GetGlobalMouseState
+#define SDL_JoystickGetDeviceInstanceID old_JoystickGetDeviceInstanceID
+#define SDL_RenderCopyF old_RenderCopyF
+#define SDL_RenderFillRectF old_RenderFillRectF
+#endif
+#define MENU_KEY "X"
+#elif defined(__SWITCH__)
+#define MENU_KEY "X"
+#else
+#define MENU_KEY "F12"
+#endif
 #endif

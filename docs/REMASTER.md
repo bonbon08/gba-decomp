@@ -29,7 +29,7 @@ Farben werden wie im Gerät auf 15 Bit gerundet.
 ## Profile
 
 Ein Profil beschreibt ein Spiel: Name, Bedienung und Dinge, die von selbst geschehen sollen. `--profile DATEI` lädt es, `bundle --profile` packt es ein.
-Mitgeliefert sind Profile mit den Namen der [getesteten Spiele](COMPATIBILITY.md).
+Mitgeliefert sind Profile und Vorführungen für die [getesteten Spiele](COMPATIBILITY.md).
 
 ```
 name Mein Spiel

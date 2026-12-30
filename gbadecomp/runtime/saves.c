@@ -8,23 +8,26 @@
 #include <time.h>
 #include <unistd.h>
 #include "gba.h"
+#include "platform.h"
 #include "mods.h"
+#include "link.h"
 #include "profile.h"
 #include "zip.h"
 #define LABEL "gbadecomp-spielstaende.txt"
 
 static const char *title(void) { static char t[80]; rom_title(t, sizeof t); return t; }
-/* 1: Speicherplatz, 2: Spielstand des Moduls, 0: hat hier nichts verloren */
-static int belongs(const char *n) {
+/* 1: Speicherplatz, 2: Spielstand des Moduls, 0: hat hier nichts verloren. In Archiven steht immer die blosse Kennung davor */
+static const char *plain(void) { static char s[20]; snprintf(s, sizeof s, "%016llx", (unsigned long long)rom_id()); return s; }
+static int belongs(const char *n, const char *base) {
     char want[60];
-    for (int i = 0; i < 10; i++) { snprintf(want, sizeof want, "%016llx.%d.state", (unsigned long long)rom_id(), i); if (!strcmp(n, want)) return 1; }
-    snprintf(want, sizeof want, "%016llx.sav", (unsigned long long)rom_id());
+    for (int i = 0; i < 10; i++) { snprintf(want, sizeof want, "%s.%d.state", base, i); if (!strcmp(n, want)) return 1; }
+    snprintf(want, sizeof want, "%s.sav", base);
     return strcmp(n, want) ? 0 : 2;
 }
 static int each(int (*f)(const char *dir, const char *name, void *), void *arg) {
     int n = 0;
     DIR *d = data_dir() ? opendir(data_dir()) : 0;
-    for (struct dirent *e; d && (e = readdir(d));) if (belongs(e->d_name)) n += f(data_dir(), e->d_name, arg);
+    for (struct dirent *e; d && (e = readdir(d));) if (belongs(e->d_name, save_base())) n += f(data_dir(), e->d_name, arg);
     if (d) closedir(d);
     return n;
 }
@@ -39,7 +42,7 @@ static int add(const char *dir, const char *name, void *arg) {
     long n = ftell(f);
     rewind(f);
     u8 *d = malloc(n + 1);
-    if (d && fread(d, 1, n, f) == (size_t)n) zip_add(z, name, d, n); else z->ok = 0;
+    if (d && fread(d, 1, n, f) == (size_t)n) { char as[60]; snprintf(as, sizeof as, "%s%s", plain(), name + strlen(save_base())); zip_add(z, as, d, n); } else z->ok = 0;
     fclose(f); free(d);
     return 1;
 }
@@ -53,7 +56,7 @@ const char *saves_export(const char *path) {
     int n = snprintf(text, sizeof text, "name %.200s\nid %016llx\n", title(), (unsigned long long)rom_id());
     zip_add(&z, LABEL, (u8 *)text, n);
     each(add, &z);
-    if (!zip_end(&z) || rename(tmp, path)) { remove(tmp); return "Datei nicht schreibbar"; }
+    if (!zip_end(&z) || file_replace(tmp, path)) { remove(tmp); return "Datei nicht schreibbar"; }
     return 0;
 }
 static int label_id(const Zip *z, unsigned long long *id) {
@@ -103,7 +106,7 @@ const char *saves_import(const char *path, char *what, int max) {
     else if (id != rom_id()) err = "Gehört zu einem anderen Spiel oder einer anderen Fassung";
     for (int i = 0; i < z.n && !err; i++) {
         const ZipFile *f = &z.file[i];
-        int kind = belongs(f->name);
+        int kind = belongs(f->name, plain());
         if (kind == 1 && !state_fits(f->data, f->size)) err = "Ein Speicherstand ist beschädigt oder stammt von einer anderen Programmfassung";
         if (kind == 2 && f->size != 512 && f->size != 8192 && f->size != 32768 && f->size != 65536 && f->size != 131072) err = "Der Spielstand des Moduls ist beschädigt";
         slots += kind == 1; own += kind == 2;
@@ -120,13 +123,13 @@ const char *saves_import(const char *path, char *what, int max) {
     if (!err && own) save_mine(0);
     for (int i = 0; i < z.n && !err; i++) {
         const ZipFile *f = &z.file[i];
-        if (!belongs(f->name)) continue;
-        snprintf(p, sizeof p, "%s/%s", dir, f->name);
+        if (!belongs(f->name, plain())) continue;
+        snprintf(p, sizeof p, "%s/%s%s", dir, save_base(), f->name + strlen(plain()));
         snprintf(tmp, sizeof tmp, "%s.neu", p);
         FILE *o = fopen(tmp, "wb");
         int ok = o && fwrite(f->data, 1, f->size, o) == f->size;
         if (o && fclose(o)) ok = 0;
-        if (!ok || rename(tmp, p)) err = "Datei nicht schreibbar";
+        if (!ok || file_replace(tmp, p)) err = "Datei nicht schreibbar";
     }
     zip_free(&z);
     save_mine(1);

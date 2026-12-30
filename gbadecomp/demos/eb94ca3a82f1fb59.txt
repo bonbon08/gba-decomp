@@ -1,0 +1,21 @@
+# donkey_kong_country
+200 tap start
+300 tap a
+400 tap a
+500 tap start
+600 tap a
+700 tap a
+800 tap start
+900 tap a
+1000 tap a
+1100 tap start
+1200 tap a
+1300 tap a
+1400 tap start
+1500 tap a
+1600 tap a
+1700 tap start
+1700 begin
+5200 tap a
+5600 tap a
+6000 end

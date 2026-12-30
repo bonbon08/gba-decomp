@@ -11,6 +11,14 @@ gbadecomp disasm spiel.gba -o spiel.s                      # Listing, mit --lear
 gbadecomp decompile spiel.gba -o spiel.c --only 08001234   # Pseudo-C über Ghidra
 ```
 
+**Alles auf einmal.** [`examples/export.py`](../examples/export.py) exportiert Grafik und Musik eines Moduls und schreibt eine Seite zum Ansehen und Anhören:
+
+```sh
+python examples/export.py spiel.gba -o export --seconds 60 --input eingabe.txt      # danach export/index.html öffnen
+```
+
+Das [Eingabeskript](GAMES.md#eingabeskripte) ist freiwillig. Damit kommt das Spiel über den Titel hinaus, und auch Figuren und Musik der Level sind dabei.
+
 **Grafik.** `gfx` sucht Blöcke in den Formaten des BIOS (LZ77, Huffman, Lauflängen). Die Farben stammen von der nächstgelegenen Palette und sind eine Vermutung;
 ohne Treffer bleibt das Bild grau. Was keine Kachelgrafik sein kann, landet als `.bin`. Ungepackte Grafik und eigene Packverfahren findet nur `snapshot`,
 dort stimmen auch die Farben.

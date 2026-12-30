@@ -36,31 +36,39 @@ def wait(w, seconds=60):
 
 def test_options():
     assert gui.Options().args() == []
-    assert gui.Options(4, 8, True, True, True).args() == ["--hd", "4", "--aa", "8", "--blend", "--lcd", "--raster"]
+    assert gui.Options(4, 8, True, True, True, 5).args() == ["--hd", "4", "--aa", "8", "--blend", "--lcd", "--raster", "--autofire", "5"]
 
 
-def test_list_keeps_games(window, tmp_path):
-    files = [tmp_path / n for n in ("Zwei (Europe).gba", "Eins.zip", "liesmich.pdf")]
-    for f in files:
-        f.write_bytes(b"x")
-    window.add(files)
-    assert [window.games.item(i).text() for i in range(window.games.count())] == ["Eins", "Zwei_(Europe)"]
+def test_bundle_for_a_device_leaves_out_the_expensive_options(tmp_path):
+    g = gui.Game(tmp_path / "a.gba", tmp_path)
+    assert g.bundle(tmp_path / "x", gui.Options(4, 8, lcd=True), target="pi")[-4:] == ["--target", "pi", "--optionen", "--lcd"]
+
+
+def test_list_keeps_modules(window, tmp_path):
+    good = module(tmp_path, busy(), "Zwei (Europe).gba")
+    bad = tmp_path / "Eins.gba"
+    bad.write_bytes(b"x")
+    window.add_modules([good, bad, tmp_path / "liesmich.pdf"])
+    assert [window.list.item(i).text() for i in range(window.list.count())] == ["Zwei (Europe)", "Eins"]
     assert "liesmich.pdf" in window.log.toPlainText()
-    window.games.setCurrentRow(1)
-    assert window.game.rom.name == "Zwei (Europe).gba"
+    assert window.content.topLevelItem(0).text(1) == "TESTMODUL"
     assert not window.play_button.isEnabled() and window.learn_button.isEnabled()
-    window.remove_game()
-    assert window.games.count() == 1 and (tmp_path / "projekt" / "Zwei_(Europe)").is_dir()
+    window.list.setCurrentRow(1)
+    assert "Nicht lesbar" in window.game_info.text() and not window.learn_button.isEnabled()
+    window.remove_module()
+    again = gui.Window(window.settings)                              # die Liste bleibt fuers naechste Mal
+    assert again.modules() == [good]
+    again.deleteLater()
 
 
 def test_job_log_and_result(window, tmp_path):
-    p = module(tmp_path, busy())
-    window.add([p])
-    window.analyse("asm")
-    assert not window.asm_button.isEnabled() and window.cancel_button.isEnabled()
+    window.add_modules([module(tmp_path, busy())])
+    window.analyse("disasm")
+    assert not window.analysis_buttons["disasm"].isEnabled() and window.cancel_button.isEnabled()
     wait(window)
-    assert "fertig" in window.status.text(), window.log.toPlainText()
-    assert "swi 0x5" in (window.game.folder / "zerlegt/spiel.asm").read_text()
+    assert "Assembler fertig: 1 Dateien" in window.status.text(), window.log.toPlainText()
+    assert "swi 0x5" in (window.game.folder / "zerlegt/asm/spiel.asm").read_text()
+    window.seconds.setValue(10)
     window.learn_alone()
     wait(window)
     assert window.play_button.isEnabled() and window.bundle_button.isEnabled(), window.log.toPlainText()

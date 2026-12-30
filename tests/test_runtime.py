@@ -1,6 +1,7 @@
 """Laufzeit und Uebersetzung mit eigenen Programmen"""
 import random
 import shutil
+import struct
 import subprocess
 import wave
 from pathlib import Path
@@ -283,3 +284,17 @@ def test_window_and_menu(exe, tmp_path):
                        env={**os.environ, "XDG_DATA_HOME": str(tmp_path / "h"), "XDG_CONFIG_HOME": str(tmp_path / "h"), "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"})
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "menue.ppm").stat().st_size > 100000 and list((tmp_path / "h/gbadecomp").glob("*.1.state"))
+
+
+def test_interrupt_during_a_bios_call_may_call_the_bios(exe, run, tmp_path):
+    """Lange BIOS-Aufrufe lassen Unterbrechungen zu, und deren Code darf selbst das BIOS rufen, auch lange Aufrufe"""
+    a = Asm()
+    a.to_thumb().t(0x4800, 0xE001).word_of("isr").const(1, 0x03007FFC).t(0x6008)
+    a.const(5, 0x04000000).t(0x2008, 0x80A8, 0x2001).const(4, 0x04000200).t(0x8020, 0x8120).const(6, 0x02020000)
+    a.mark("loop").const(0, 0x08000000).const(1, 0x02000000).const(2, 0x04008000).t(0xDF0B, 0x6830, 0x3001, 0x6030).branch("loop")
+    a.align().mark("isr")
+    a.arm(0xE92D4030, 0xE3A00301, 0xE2800C02, 0xE1D010B2, 0xE1C010B2, 0xE59F001C, 0xE59F101C, 0xE59F201C, 0xEF0B0000,       # IF bestaetigen, CpuSet
+          0xE59F0018, 0xE5901000, 0xE2811001, 0xE5801000, 0xE8BD8030, 0x08000000, 0x02010000, 0x04000400, 0x02020004)
+    d = ram(run, exe, module(tmp_path, a), tmp_path, frames=60)
+    rounds, hits = struct.unpack_from("<2I", d, EWRAM + 0x20000)
+    assert 55 <= hits <= 60 and rounds > 10

@@ -7,6 +7,8 @@
 #include <unistd.h>
 #include "recomp.h"
 #include "learn.h"
+#include "link.h"
+#include "platform.h"
 #include "mods.h"
 #include "net.h"
 #include "pack.h"
@@ -134,7 +136,14 @@ static const char *own_game(void) {
     return access(p, R_OK) ? 0 : p;
 }
 
-int main(int argc, char **given) {
+static int run(int argc, char **given);
+int main(int argc, char **argv) {
+    platform_start(argc, argv);
+    int r = run(argc, argv);
+    platform_end();
+    return r;
+}
+static int run(int argc, char **given) {
     int n = 0;
     while (embedded_args[n]) n++;
     char **argv = calloc(argc + n + 1, sizeof *argv);
@@ -144,7 +153,8 @@ int main(int argc, char **given) {
     argc += n;
     self_args = given;
     const char *with[MODS], *save_out = 0, *save_in = 0, *install = 0, *join = 0, *dump_gfx = 0;
-    int n_with = 0, use_mods = 1, play = 0, no_learn = 0, guests = 0, turns = 0;
+    int n_with = 0, use_mods = 1, play = 0, no_learn = 0, guests = 0, turns = 0, cable = 0;
+    const char *plug = 0;
     u32 frames = 0, every = 0, hash_every = 0;
     const char *file = 0, *shots = 0, *learn = 0, *wav = 0, *dump = 0, *from = 0, *to = 0, *sav = 0;
     int random = 0, stats = 0;
@@ -181,6 +191,9 @@ int main(int argc, char **given) {
         else if (ARG("--net-join")) join = argv[++i];
         else if (ARG("--net-port")) net_port = atoi(argv[++i]);
         else if (ARG("--net-turns")) turns = atoi(argv[++i]);
+        else if (ARG("--link-host")) cable = atoi(argv[++i]);
+        else if (ARG("--link-join")) plug = argv[++i];
+        else if (ARG("--link-port")) link_port = atoi(argv[++i]);
         else if (ARG("--verify")) verify_every = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--play")) play = 1;
         else if (!strcmp(argv[i], "--no-learn")) no_learn = 1;
@@ -204,7 +217,7 @@ int main(int argc, char **given) {
     save_detect();
     char path[1200];
     if (sav) save_open(sav);
-    else if ((!frames || save_out || save_in) && data_dir()) { snprintf(path, sizeof path, "%s/%016llx.sav", data_dir(), (unsigned long long)rom_id()); save_open(path); }
+    else if ((!frames || save_out || save_in) && data_dir()) { snprintf(path, sizeof path, "%s/%s.sav", data_dir(), save_base()); save_open(path); }
     if (save_out || save_in || install) {
         char what[200] = "";
         const char *err = save_out ? saves_export(save_out) : save_in ? saves_import(save_in, what, sizeof what) : mod_install(install, what, sizeof what);
@@ -232,6 +245,14 @@ int main(int argc, char **given) {
         return net_run(guests, join, frames, turns, from != 0);
     }
     audio_on = !frames || wav;
+    if (cable || plug) {
+        if (!(plug ? link_join(plug) : link_host(cable))) { fprintf(stderr, "Linkkabel: %s\n", link_message()); return 1; }
+        for (int i = 0; frames && link_state != LINK_ON; i++) {          /* ohne Fenster: erst rechnen, wenn alle da sind */
+            link_poll();
+            if (link_state == LINK_OFF || i > 30000) { const char *s = link_message(); fprintf(stderr, "Linkkabel: %s\n", s ? s : "niemand da"); return 1; }
+            nanosleep(&(struct timespec){0, 1000000}, 0);
+        }
+    }
     if (!frames) {
         char title[80];
         rom_title(title, sizeof title);
@@ -278,6 +299,7 @@ int main(int argc, char **given) {
     double busy = (double)(m.frame - start) * FRAME_CYCLES - t_idle;
     printf("%u Bilder, PC %08x%s, Interpreter %.3f %% der Rechenzeit (%llu Befehle), uebersetzt %llu Aufrufe\n", m.frame, m.cpu.pc, m.crashed ? " (ABGESTUERZT)" : "",
            busy > 0 ? 100 * t_interp / busy : 0, (unsigned long long)n_interp, (unsigned long long)n_native);
+    if (cable || plug) { const char *s = link_message(); printf("Linkkabel: %s\n", link_state == LINK_ON ? "verbunden" : s ? s : "getrennt"); link_leave(); }
     int same = verify_result();
     return m.crashed ? 3 : !same;
 }

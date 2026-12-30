@@ -1,0 +1,85 @@
+# kirby_nightmare
+200 tap start
+300 tap a
+400 tap a
+500 tap start
+600 tap a
+700 tap a
+800 tap start
+900 tap a
+950 begin
+1000 up
+1010
+1200 right
+1259 right a
+1276 right
+1346 right a
+1371 right
+1438 right a
+1458 right
+1479 right b
+1501 right
+1524 right b
+1541 right
+1591 right a
+1611 right
+1637 right a
+1649 right
+1715 right a
+1731 right
+1762 right a
+1776 right
+1844 right b
+1865 right
+1924 right a
+1938 right
+1958 right b
+1973 right
+2042 right a
+2056 right
+2086 right a
+2101 right
+2155 right b
+2169 right
+2233 right a
+2259 right
+2303 right a
+2320 right
+2366 right a
+2380 right
+2416 right a
+2432 right
+2490 right a
+2511 right
+2574 right a
+2587 right
+2626 right a
+2642 right
+2692 right a
+2706 right
+2756 right a
+2770 right
+2793 right a
+2805 right
+2872 right a
+2890 right
+2911 right a
+2929 right
+2972 right a
+2997 right
+3017 right a
+3040 right
+3071 right a
+3086 right
+3113 right a
+3130 right
+3182 right a
+3202 right
+3238 right b
+3259 right
+3326 right a
+3351 right
+3389 right a
+3402 right
+3435 right a
+3450 end

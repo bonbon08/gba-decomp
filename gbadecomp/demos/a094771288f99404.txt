@@ -1,0 +1,12 @@
+# pokemon_mystery_dungeon
+200 tap start
+300 tap a
+400 tap a
+500 tap start
+600 tap a
+700 tap a
+800 tap start
+900 tap a
+1000 tap a
+1050 begin
+2700 end

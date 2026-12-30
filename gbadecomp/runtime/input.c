@@ -4,6 +4,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "ui.h"
+#include "platform.h"
 #include "profile.h"
 #include "net.h"
 
@@ -24,12 +25,22 @@ static u64 latched;                          /* Aktionen, die seit dem letzten B
 
 /* -- Belegungen -------------------------------------------------------- */
 void keys_default(void) {
+#ifdef HANDHELD                                 /* RG350M: Knoepfe melden sich als Tasten. A Strg, B Alt, X Leer, Y Umschalt, L1 Tab, R1 Rueck, L2/R2 Bild auf/ab, Knopf Ein/Aus Pos1 */
+    static const int d[A_N][2] = {{SDL_SCANCODE_UP}, {SDL_SCANCODE_DOWN}, {SDL_SCANCODE_LEFT}, {SDL_SCANCODE_RIGHT}, {SDL_SCANCODE_LCTRL}, {SDL_SCANCODE_LALT},
+        {SDL_SCANCODE_TAB}, {SDL_SCANCODE_BACKSPACE}, {SDL_SCANCODE_RETURN}, {SDL_SCANCODE_ESCAPE}, {SDL_SCANCODE_LSHIFT}, {0}, {SDL_SCANCODE_PAGEUP}, {SDL_SCANCODE_PAGEDOWN},
+        {0}, {SDL_SCANCODE_SPACE, SDL_SCANCODE_HOME}};
+#else
     static const int d[A_N][2] = {{SDL_SCANCODE_UP}, {SDL_SCANCODE_DOWN}, {SDL_SCANCODE_LEFT}, {SDL_SCANCODE_RIGHT}, {SDL_SCANCODE_X}, {SDL_SCANCODE_Z},
         {SDL_SCANCODE_A}, {SDL_SCANCODE_S}, {SDL_SCANCODE_RETURN}, {SDL_SCANCODE_BACKSPACE}, {SDL_SCANCODE_D}, {SDL_SCANCODE_C}, {SDL_SCANCODE_F5}, {SDL_SCANCODE_F7},
         {SDL_SCANCODE_TAB, SDL_SCANCODE_F9}, {SDL_SCANCODE_ESCAPE}};
+#endif
     for (int a = 0; a < A_N; a++) for (int s = 0; s < 2; s++) set.key[a][s] = (Bind){d[a][s] ? B_KEY : B_NONE, d[a][s]};
 }
 void keys2_default(void) {
+#ifdef HANDHELD
+    memset(set.key2, 0, sizeof set.key2);
+    return;
+#endif
     static const int d[A_STICK] = {SDL_SCANCODE_KP_8, SDL_SCANCODE_KP_2, SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_6, SDL_SCANCODE_KP_0, SDL_SCANCODE_KP_PERIOD,
         SDL_SCANCODE_KP_7, SDL_SCANCODE_KP_9, SDL_SCANCODE_KP_ENTER, SDL_SCANCODE_KP_PLUS};
     for (int a = 0; a < A_STICK; a++) set.key2[a] = (Bind){B_KEY, d[a]};
@@ -37,6 +48,9 @@ void keys2_default(void) {
 void pad_default(PadMap *m) {
     memset(m->b, 0, sizeof m->b);
 #define P(a, s, k, i) m->b[a][s] = (Bind){k, i}
+#ifdef HANDHELD                                 /* nur der Analogknueppel, alle Knoepfe sind Tasten */
+    if (m->raw) { for (int i = 0; i < 4; i++) P(i, 0, B_AXIS, 3 - i); return; }
+#endif
     for (int i = 0; i < 4; i++) {
         static const int axis[4] = {3, 2, 1, 0};           /* hoch runter links rechts */
         P(i, 0, m->raw ? B_HAT : B_BUTTON, m->raw ? i : SDL_CONTROLLER_BUTTON_DPAD_UP + i);
@@ -46,6 +60,9 @@ void pad_default(PadMap *m) {
     P(A_A, 0, B_BUTTON, SDL_CONTROLLER_BUTTON_A); P(A_B, 0, B_BUTTON, SDL_CONTROLLER_BUTTON_X); P(A_B, 1, B_BUTTON, SDL_CONTROLLER_BUTTON_B);
     P(A_L, 0, B_BUTTON, SDL_CONTROLLER_BUTTON_LEFTSHOULDER); P(A_R, 0, B_BUTTON, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
     P(A_START, 0, B_BUTTON, SDL_CONTROLLER_BUTTON_START); P(A_SELECT, 0, B_BUTTON, SDL_CONTROLLER_BUTTON_BACK);
+#ifdef __SWITCH__                               /* SDL nennt den unteren Knopf A, auf der Switch steht dort B: nach Aufschrift belegen. Start ist +, Menue X */
+    P(A_A, 0, B_BUTTON, SDL_CONTROLLER_BUTTON_B); P(A_B, 0, B_BUTTON, SDL_CONTROLLER_BUTTON_A); P(A_B, 1, B_BUTTON, SDL_CONTROLLER_BUTTON_X);
+#endif
     P(A_MENU, 0, B_BUTTON, SDL_CONTROLLER_BUTTON_Y); P(A_MENU, 1, B_BUTTON, SDL_CONTROLLER_BUTTON_GUIDE);
     P(A_WARP, 0, B_AXIS, SDL_CONTROLLER_AXIS_TRIGGERRIGHT * 2); P(A_AUTO, 0, B_AXIS, SDL_CONTROLLER_AXIS_TRIGGERLEFT * 2);
 }
@@ -166,7 +183,7 @@ void settings_save(void) {
     for (int a = 0; a < A_N; a++) for (int s = 0; s < 2; s++) fprintf(f, "taste %s %d %d %d\n", action_id[a], s, set.key[a][s].kind, set.key[a][s].id);
     for (int m = 0; m < n_maps; m++) for (int a = 0; a < A_N; a++) for (int s = 0; s < 2; s++)
         fprintf(f, "pad %s %d %s %d %d %d\n", maps[m].guid, maps[m].raw, action_id[a], s, maps[m].b[a][s].kind, maps[m].b[a][s].id);
-    if (fclose(f) || rename(tmp, path)) perror(path);
+    if (fclose(f) || file_replace(tmp, path)) perror(path);
 }
 
 /* -- Controller -------------------------------------------------------- */

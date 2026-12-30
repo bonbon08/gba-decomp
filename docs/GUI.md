@@ -7,16 +7,17 @@
 gbadecomp gui [spiel.gba ...]
 ```
 
-Links steht die Spieleliste. Neue Spiele kommen über „Hinzufügen …“ oder per Ziehen ins Fenster dazu. Ein Doppelklick startet ein übersetztes Spiel.
+![Fenster von gbadecomp](img/gui.png)
+
+Links stehen die Module. Neue Spiele kommen über „Hinzufügen …“ oder per Ziehen ins Fenster dazu. Ein Doppelklick startet ein übersetztes Spiel.
 
 | Seite | Inhalt |
 |---|---|
-| Spielen und übersetzen | lernen und übersetzen, Bildoptionen wählen, starten, alles in eine Programmdatei packen |
-| Klänge | Lieder als MIDI, Samples und Mitschnitte als WAV, mit Abspielen |
+| Spiel übersetzen | 1. lernen und übersetzen, 2. einstellen und spielen, 3. alles in eine Datei packen, auch für [andere Geräte](DEVICES.md) |
 | Grafikpaket | Grafik mitschneiden, vergrößern, Paket bauen |
-| Zerlegen | gepackte Grafik, Assembler, Pseudo-C und Bilder aus dem laufenden Spiel, mit Vorschau |
+| Modul zerlegen | Bilder, Lieder, Samples, Mitschnitt, Assembler und Pseudo-C, mit Vorschau und Abspielen |
 
-- Jedes Spiel bekommt einen Ordner unter `~/gbadecomp/`, änderbar unten links oder mit `--root`. „Aus Liste nehmen“ löscht dort nichts außer dem Listeneintrag.
+- Jedes Spiel bekommt einen Ordner unter `~/gbadecomp/`, änderbar auf der ersten Seite oder für alle mit `--root`. „Entfernen“ löscht nur den Listeneintrag.
 - Unten steht das Protokoll mit den ausgeführten Befehlen. „Abbrechen“ beendet auch Spiel und Compiler.
 - **Beim Lernen das Spielfenster schließen, nicht „Abbrechen“ drücken**, sonst geht der Lauf verloren.
-- Nur auf der Kommandozeile: `view`, `mod`, Eingabeskripte und eigene Profile.
+- Nur auf der Kommandozeile: `mod`, Eingabeskripte und eigene Profile.

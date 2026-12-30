@@ -3,6 +3,7 @@
 #include "cpu.h"
 #define IRQ_BACK 0x138          /* hierher kehrt der Unterbrechungscode des Spiels zurueck */
 #define WAIT_LOOP 0x1A0
+#define BUSY_LOOP 0x1B0         /* das Ergebnis steht schon da, die Rechenzeit laeuft noch und laesst sich unterbrechen */
 #define FLAGS 0x03007FF8
 
 static void clear(u32 a, u32 n) { for (; n; n -= 4, a += 4) wr32(a, 0); }
@@ -190,7 +191,7 @@ static void affine_obj(Cpu *c) {
         c->left -= 120;
     }
 }
-void swi(Cpu *c, u32 n) {
+static void work(Cpu *c, u32 n) {
     u32 *r = c->r;
     c->left -= 45;
     m.bios_word = 0xE3A02004;
@@ -236,7 +237,7 @@ void swi(Cpu *c, u32 n) {
     case 0x18: undiff(c, 1, 1); return;
     case 0x19: io_write(0x04000088, r[0] ? 0x200 : 0); return;
     case 0x1F: r[0] = (u32)(rd32(r[0] + 4) / exp2((180.0 - r[1] - r[2] / 256.0) / 12)); return;
-    case 0x25: r[0] = 1; return;                                /* MultiBoot: niemand da */
+    case 0x25: r[0] = 1; return;                                /* MultiBoot: geht nicht */
     case 0x28: case 0x29: return;
     }
     static u32 told[8];
@@ -253,8 +254,32 @@ void irq_enter(Cpu *c) {
     c->pc = rd32(0x03007FFC) & ~3u;
     c->left -= 24;
 }
+void swi(Cpu *c, u32 n) {
+    i32 before = c->left;
+    work(c, n);
+    if (n < 0x0B || n > 0x18 || before - c->left < 400) return;
+    u32 rest = before - c->left, i = c->i;
+    /* Vielleicht wartet darunter schon ein anderer Aufruf, denn der Unterbrechungscode darf selbst das BIOS rufen: dessen Rueckweg aufheben */
+    u32 lr = c->mode == 19 ? c->r[14] : c->bank[3][1], spsr = c->mode == 19 ? c->spsr : c->bank[3][2];
+    c->left = before;
+    exception(c, 19, c->pc, BUSY_LOOP);
+    c->i = i;
+    c->r[13] -= 12;
+    wr32(c->r[13], rest); wr32(c->r[13] + 4, lr); wr32(c->r[13] + 8, spsr);
+}
 void bios_step(Cpu *c) {
     u32 *r = c->r;
+    if (c->pc == BUSY_LOOP) {
+        i32 rest = rd32(c->r[13]), now = c->left < 1 ? 1 : c->left;
+        if (rest > now) { c->left -= now; wr32(c->r[13], rest - now); return; }
+        c->left -= rest > 0 ? rest : 0;
+        u32 to = c->r[14], back = c->spsr;
+        c->r[14] = rd32(c->r[13] + 4); c->spsr = rd32(c->r[13] + 8);
+        c->r[13] += 12;
+        set_cpsr(c, back);
+        c->pc = to & (c->t ? ~1u : ~3u);
+        return;
+    }
     if (c->pc == IRQ_BACK) {
         for (int i = 0; i < 4; i++) r[i] = rd32(r[13] + 4 * i);
         r[12] = rd32(r[13] + 16); r[14] = rd32(r[13] + 20);

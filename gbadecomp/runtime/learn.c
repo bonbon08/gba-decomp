@@ -1,6 +1,17 @@
 #define _GNU_SOURCE
 /* Weiterlernen im fertigen Spiel: Mitschrift sichern, beim Start einbauen lassen und dazuladen.
  * Alles liegt im Datenordner unter gelernt/KENNUNG/; Programmdatei und Spielstaende werden nicht angefasst. */
+#ifdef NO_LEARN
+#include "learn.h"
+int learn_needed(void) { return 0; }
+int learn_build(void) { return 0; }
+int learn_poll(char *text, int max) { (void)text; (void)max; return 0; }
+void learn_stop(void) {}
+int learn_load(void) { return 0; }
+void learn_begin(void) {}
+void learn_tick(void) {}
+void learn_save(void) {}
+#else
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -142,3 +153,4 @@ void learn_tick(void) {                      /* falls das Programm abstuerzt, is
     saved_count = trace_count;
     trace_save(session);
 }
+#endif

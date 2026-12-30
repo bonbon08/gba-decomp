@@ -24,10 +24,11 @@ Zusätzlich gegen mGBA verglichen: das Rechenwerk (12 Zufallsprogramme zu je 300
 
 ## Bekannte Grenzen
 
-- **Linkkabel, Funkadapter, e-Reader** und Module mit Sensoren (Neigung, Licht) fehlen. Spiele laufen, als wäre nichts angeschlossen. Echtzeituhr geht.
-- **[Netzwerkspiel](GAMES.md#netzwerkspiel)** ersetzt kein Linkkabel: Alle steuern gemeinsam ein Spiel.
+- **[Linkkabel](GAMES.md#linkkabel)** geht zwischen eigenen Fenstern. Zu zweit geprüft sind Kirby: Nightmare in Dream Land und Sonic Advance 2; Tauschen bei Pokémon ist nicht ausprobiert.
+- **Single-Pak, Funkadapter, e-Reader** und Module mit Sensoren (Neigung, Licht) fehlen. Echtzeituhr geht.
+- **[Netzwerkspiel](GAMES.md#netzwerkspiel)** ist kein Linkkabel: Alle steuern gemeinsam ein Spiel.
 - **Breitbild** geht nicht, weil die Spiele nur den sichtbaren Ausschnitt laden.
 - **Zeitverhalten** ist angenähert, nicht taktgenau. Unterbrechungen treten nur an Sprüngen ein.
-- **BIOS-Aufrufe** sind nachgebaut und laufen in einem Stück durch. Dauert einer länger als ein Bild (gesehen bei Super Mario Advance 4), wird ein Bild übersprungen.
+- **BIOS-Aufrufe** sind nachgebaut, ihre Rechenzeit ist geschätzt.
 - **Klang:** Donkey Kong Country ist lauter als in mGBA. Das Spiel schaltet den Ton ab und wieder an; laut GBATEK bleibt die eingestellte Lautstärke dabei erhalten, mGBA löscht sie.
 - Titel ohne vollständigen Kopf und Module anderer Geräte (etwa Nintendo DS) werden nicht unterstützt.

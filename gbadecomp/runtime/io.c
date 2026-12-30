@@ -1,5 +1,6 @@
 /* Register, Zeitgeber, DMA, Unterbrechungen und Bildablauf */
 #include "cpu.h"
+#include "link.h"
 #define IO(a) m.io[(a) >> 1]
 #define HDRAW 1006
 #define LINE 1232
@@ -119,6 +120,7 @@ static void line_event(void) {
     }
 }
 static void sio_event(void) {
+    if (link_state == LINK_ON) { link_event(); return; }
     m.ev[EV_SIO] = ~0ull;
     IO(0x128) &= ~0x80;
     if (IO(0x128) & 0x4000) raise_irq(7);
@@ -147,7 +149,8 @@ u32 io_read(u32 a) {
     case 0x00: case 0x02: case 0x06: case 0x08: case 0x0A: case 0x0C: case 0x0E: case 0x48: case 0x4A: case 0x50: case 0x52:
     case 0x120: case 0x122: case 0x124: case 0x126: case 0x12A: case 0x132: case 0x134: case 0x140: case 0x150: case 0x152: case 0x154: case 0x156: case 0x158:
     case 0x200: case 0x202: case 0x204: case 0x208: case 0x300: return IO(a);
-    case 0x128: return (IO(0x134) & 0xC000) == 0 && (IO(a) & 0x3000) == 0x2000 ? (IO(a) & ~0x78u) | 0x04 : IO(a);   /* Mehrspieler: niemand angeschlossen */
+    case 0x128: if (link_state == LINK_ON) return link_status(IO(a));
+        return (IO(0x134) & 0xC000) == 0 && (IO(a) & 0x3000) == 0x2000 ? (IO(a) & ~0x78u) | 0x04 : IO(a);   /* Mehrspieler: niemand angeschlossen */
     case 0x130: return ~m.keys & 0x3FF;
     }
     return 0;
@@ -177,6 +180,7 @@ void io_write(u32 a, u32 v) {
     case 0x100: case 0x104: case 0x108: case 0x10C: m.tm[a >> 2 & 3].reload = v; return;
     case 0x102: case 0x106: case 0x10A: case 0x10E: timer_ctl(a >> 2 & 3, v); return;
     case 0x128:
+        if (link_state == LINK_ON) { link_control(v); return; }
         IO(a) = v;
         if (v & 0x80) {                                         /* Uebertragung ohne Gegenstelle endet mit lauter Einsen */
             int multi = (v & 0x3000) == 0x2000, wide = v >> 12 & 1;
@@ -205,4 +209,5 @@ void io_reset(void) {
     m.hblank = 0;
     memset(m.tm, 0, sizeof m.tm); memset(m.dma, 0, sizeof m.dma);
     costs_update();
+    link_rebase();
 }

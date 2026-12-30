@@ -7,7 +7,9 @@ Zerlegt Module des Game Boy Advance und übersetzt Spiele vom ARM7TDMI in native
 
 - **Übersetzen:** ARM- und Thumb-Code wird zu C und läuft mit einer eigenen GBA-Laufzeit. Übersetzung und Interpreter arbeiten taktgleich und lassen sich gegeneinander prüfen.
 - **Auffrischen:** gedrehte und gezoomte Ebenen und Figuren in bis zu achtfacher Auflösung, geglättete Kanten und Farbverläufe, eigene Grafikpakete.
-- **Spielen:** Startmenü, Controller, frei belegbare Tasten, Dauerfeuer, Speicherplätze, Schnelllauf, Mods, Umzug von Spielständen. Zu zweit bis viert gemeinsam über das Netzwerk (kein Linkkabel).
+- **Spielen:** Startmenü, Controller, frei belegbare Tasten, Dauerfeuer, Speicherplätze, Schnelllauf, Mods, Umzug von Spielständen.
+- **Zu mehreren:** Linkkabel für zwei bis vier GBAs, in Fenstern auf einem Rechner oder im eigenen Netz. Oder alle gemeinsam ein Spiel über das Netzwerk.
+- **Andere Geräte:** Raspberry Pi (32 Bit), RG350M und Nintendo Switch (Homebrew).
 - **Weiterlernen:** Was beim Spielen neu auftaucht, übersetzt das fertige Programm beim nächsten Start selbst.
 - **Zerlegen:** gepackte Grafik als PNG, Ebenen und Figuren aus dem laufenden Spiel, Assembler-Listing, Pseudo-C über Ghidra.
 - **Musik und Klänge:** Lieder als MIDI und Samples als WAV beim verbreiteten Nintendo-Soundtreiber, sonst Mitschnitt als WAV, auch je Kanal.
@@ -42,10 +44,11 @@ Was trotzdem fehlt, führt der Interpreter aus.
 | Seite | Inhalt |
 |---|---|
 | [Spiele nach C übersetzen](docs/GAMES.md) | Übersetzer, Bedienung, Tasten, Optionen, Eingabeskripte |
+| [Pi, RG350M, Switch](docs/DEVICES.md) | Spiele für andere Geräte bauen |
 | [Bild auffrischen](docs/REMASTER.md) | Auflösung, Glättung, Grafikpakete, Profile |
 | [Mods und Spielstände](docs/MODS.md) | benutzen, anlegen, auf andere Rechner mitnehmen |
 | [Grafische Oberfläche](docs/GUI.md) | `gbadecomp gui` |
-| [Module zerlegen](docs/ANALYSIS.md) | Grafik, Musik, Assembler, Pseudo-C |
+| [Module zerlegen](docs/ANALYSIS.md) | Grafik, Musik, Assembler, Pseudo-C, [Beispiel zum Exportieren](examples/export.py) |
 | [Getestet und Grenzen](docs/COMPATIBILITY.md) | was gemessen wurde, was fehlt |
 | [Mitmachen](CONTRIBUTING.md) | Fehlerberichte, Tests |
 
