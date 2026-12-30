@@ -59,7 +59,7 @@ def compile_all(units: dict[str, str], flags: list[str], jobs: int = JOBS) -> li
         obj = CACHE / f"{key}.o"
         if not obj.exists():
             tmp = CACHE / f"{key}.{os.getpid()}.{threading.get_ident()}.o"
-            r = subprocess.run([quick if code else cc, *opt, "-w", *flags, f"-I{RUNTIME}", "-xc", "-", "-c", "-o", str(tmp)], input=text, text=True, capture_output=True)
+            r = subprocess.run([quick if code else cc, *opt, "-w", *flags, f"-I{RUNTIME}", "-xc", "-", "-c", "-o", str(tmp)], input=text, text=True, capture_output=True, cwd=RUNTIME)     # sonst gewinnt ein cpu.h im aktuellen Ordner
             if r.returncode:
                 raise PortError(f"{name}: {r.stderr[:3000]}")
             tmp.replace(obj)
