@@ -1,0 +1,216 @@
+"""Baut aus einem Modul ein Linux-Programm: messen, uebersetzen, neu bauen."""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import threading
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import explore, recomp
+from .rom import Rom
+
+RUNTIME = Path(__file__).parent / "runtime"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "gbadecomp"
+SOURCES = ["cpu.c", "bus.c", "io.c", "bios.c", "save.c", "ppu.c", "apu.c", "recomp.c", "state.c", "script.c", "video.c", "window.c", "main.c"]
+JOBS = max(1, (os.cpu_count() or 2) - 1)
+
+
+class PortError(Exception):
+    pass
+
+
+def safe(name: str) -> str:
+    return re.sub(r"[^\w.+-]+", "_", name).strip("._") or "spiel"
+
+
+def _tool(*names: str) -> str:
+    for n in names:
+        if p := shutil.which(n):
+            return p
+    raise PortError(f"{names[0]} fehlt")
+
+
+def _write(path: Path, text: str) -> None:
+    """Schreibt in einem Zug, damit gleichzeitige Laeufe nie halbe Dateien sehen"""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def compile_all(units: dict[str, str], flags: list[str], jobs: int = JOBS) -> list[Path]:
+    """Uebersetzt C-Quellen parallel; unveraenderte Dateien kommen aus dem Cache."""
+    cc, quick = _tool("gcc", "clang"), _tool("clang", "gcc")    # clang ist beim erzeugten Code rund ein Drittel schneller
+    CACHE.mkdir(parents=True, exist_ok=True)
+    common = "".join(p.read_text() for p in sorted(RUNTIME.glob("*.h")))
+    for_code = "".join((RUNTIME / n).read_text() for n in ("gba.h", "cpu.h", "translated.h", "recomp.h"))
+
+    def one(item: tuple[str, str]) -> Path:
+        name, text = item
+        code = name.startswith("code")
+        opt = ["-O1"] if code else ["-O3"]
+        key = hashlib.sha256("\0".join([quick if code else cc, *(() if code else flags), *opt, for_code if code else common, text]).encode()).hexdigest()[:24]
+        obj = CACHE / f"{key}.o"
+        if not obj.exists():
+            tmp = CACHE / f"{key}.{os.getpid()}.{threading.get_ident()}.o"
+            r = subprocess.run([quick if code else cc, *opt, "-w", *flags, f"-I{RUNTIME}", "-xc", "-", "-c", "-o", str(tmp)], input=text, text=True, capture_output=True)
+            if r.returncode:
+                raise PortError(f"{name}: {r.stderr[:3000]}")
+            tmp.replace(obj)
+        os.utime(obj)
+        return obj
+
+    with ThreadPoolExecutor(jobs) as pool:
+        return list(pool.map(one, units.items()))
+
+
+def _embed_source(files: dict[str, Path], args: list[str]) -> str:
+    """C-Datei mit eingebauten Dateien (.incbin) und Startoptionen; ohne Angaben leer."""
+    def text(s: str) -> str:
+        return '"' + "".join(chr(b) if 32 <= b < 127 and b not in b'"\\\\?' else f"\\{b:03o}" for b in s.encode()) + '"'
+
+    out, rows = ['#include "gba.h"'], []
+    for i, (name, path) in enumerate(files.items()):
+        real = str(path.resolve())
+        if any(c in real for c in '"\\\n'):
+            raise PortError(f"Pfad mit Sonderzeichen: {real}")
+        out.append(f"/* {hashlib.sha256(path.read_bytes()).hexdigest()} */")   # Inhalt gehoert zum Cache-Schluessel
+        asm = f'.section .rodata\n.balign 16\nres{i}:\n.incbin "{real}"\nres{i}_end:\n.byte 0\n.previous\n'
+        out.append(f"__asm__({text(asm)}); extern const u8 res{i}[], res{i}_end[];")
+        rows.append(f"{{{text(name)}, res{i}, res{i}_end}}, ")
+    out.append(f"const Embedded embedded[] = {{{''.join(rows)}{{0, 0, 0}}}};")
+    out.append(f"const char *const embedded_args[] = {{{''.join(text(a) + ', ' for a in args)}0}};")
+    return "\n".join(out) + "\n"
+
+
+SDL_VERSION = "2.32.10"
+SDL_SHA256 = "5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165"
+
+
+def static_sdl(log=print) -> Path:
+    """Baut SDL2 einmalig als statische Bibliothek in den Cache und liefert dessen sdl2-config."""
+    root = CACHE / f"sdl2-{SDL_VERSION}"
+    config = root / "bin" / "sdl2-config"
+    if config.exists():
+        return config
+    cmake = _tool("cmake")
+    work = CACHE / f"sdl2-bau.{os.getpid()}"
+    work.mkdir(parents=True)
+    try:
+        log(f"Lade und baue SDL {SDL_VERSION} (nur beim ersten Mal) ...")
+        url = f"https://github.com/libsdl-org/SDL/releases/download/release-{SDL_VERSION}/SDL2-{SDL_VERSION}.tar.gz"
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                data = r.read()
+        except OSError as e:
+            raise PortError(f"SDL nicht ladbar: {e}") from e
+        if hashlib.sha256(data).hexdigest() != SDL_SHA256:
+            raise PortError("SDL-Archiv hat die falsche Pruefsumme")
+        (work / "sdl.tar.gz").write_bytes(data)
+        with tarfile.open(work / "sdl.tar.gz") as t:
+            t.extractall(work, filter="data")
+        for cmd in ([cmake, "-S", str(work / f"SDL2-{SDL_VERSION}"), "-B", str(work / "b"), "-DCMAKE_BUILD_TYPE=Release",
+                     "-DSDL_SHARED=OFF", "-DSDL_STATIC=ON", "-DSDL_TEST=OFF", f"-DCMAKE_INSTALL_PREFIX={root}"],
+                    [cmake, "--build", str(work / "b"), "-j", str(JOBS)],
+                    [cmake, "--install", str(work / "b")]):
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode:
+                raise PortError(f"SDL-Bau: {(r.stdout + r.stderr)[-3000:]}")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return config
+
+
+def learned_entries(folder: Path) -> set[int]:
+    out = set()
+    for p in folder.glob("*.txt"):
+        for line in p.read_text().splitlines():
+            a, _, t = line.partition(" ")
+            out.add(int(a, 16) | int(t))
+    return out
+
+
+def translate(rom: Rom, learn: Path, log=print) -> recomp.Translator:
+    tr = recomp.Translator()
+    found = explore.explore_rom(rom.data[:rom.used + 3 & ~3], learned_entries(learn), log)
+    tr.add(found)
+    n = tr.count
+    images = [i for p in sorted(learn.glob("*.ram")) for i in explore.read_images(p)]
+    layers = explore.explore_ram(images)
+    for lay in layers:
+        tr.add(lay)
+    log(f"{n} Befehle im Modul und {tr.count - n} im Arbeitsspeicher ({len(layers)} Fassungen) in {len(tr.chunks)} C-Funktionen")
+    return tr
+
+
+def build(exe: Path, tr: recomp.Translator | None = None, embed: str | None = None, sdl_config: Path | None = None) -> None:
+    tr = tr or recomp.Translator()
+    sdl = subprocess.run([str(sdl_config), "--cflags", "--static-libs"] if sdl_config else [_tool("sdl2-config"), "--cflags", "--libs"],
+                         capture_output=True, text=True, check=True).stdout.split()
+    code = tr.units()
+    units = code | {n: (RUNTIME / n).read_text() for n in SOURCES}
+    units["embed.c"] = embed or _embed_source({}, [])
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    if embed is None and tr.chunks:
+        src = exe.parent / "src"
+        src.mkdir(exist_ok=True)
+        for old in src.glob("code*.c"):
+            old.unlink()
+        for name, text in code.items():
+            (src / name).write_text(text)
+    objs = compile_all(units, [f for f in sdl if f[:2] in ("-I", "-D")])
+    tmp = exe.with_name(f".{exe.name}.{os.getpid()}")       # ein laufendes Spiel nicht ueberschreiben
+    r = subprocess.run([_tool("gcc", "clang"), *(["-s"] if embed else []), "-o", str(tmp), *map(str, objs),
+                        *[f for f in sdl if f[:2] not in ("-I", "-D")], "-lm", "-lpthread"], capture_output=True, text=True)
+    if r.returncode:
+        raise PortError(r.stderr[-3000:])
+    tmp.replace(exe)
+
+
+def port(rom: Rom, out: Path, inputs: list[Path], frames: int, play: bool, args: list[str] = [], seeds: int = 3, log=print) -> Path:
+    """Messlaeufe, danach Uebersetzung. Weitere Aufrufe ergaenzen das Gelernte."""
+    learn = out / "learn"
+    learn.mkdir(parents=True, exist_ok=True)
+    game = out / f"{safe(rom.name)}.gba"
+    if not game.exists() or game.read_bytes() != rom.data:
+        game.write_bytes(rom.data)
+    exe = out / safe(rom.name)
+    n = len(list(learn.glob("*.txt")))
+    build(exe, translate(rom, learn, log) if n else None)
+    runs = [["--frames", str(frames), "--input", str(i.resolve())] for i in inputs]
+    if play:
+        runs.append([])
+    elif not inputs:
+        runs = [["--frames", str(frames), "--random", str(n + i + 1)] for i in range(seeds)]
+
+    def one(item: tuple[int, list[str]]) -> tuple[int, str]:
+        i, extra = item
+        with tempfile.TemporaryDirectory() as tmp:             # Messlaeufe sollen echte Spielstaende weder lesen noch aendern
+            r = subprocess.run([str(exe.resolve()), str(game.resolve()), *args, "--learn", str((learn / f"{i:03}.txt").resolve()), *extra], capture_output=True, text=True,
+                               env={**os.environ, "XDG_DATA_HOME": tmp} if extra else None)
+        return r.returncode, r.stdout + r.stderr
+
+    with ThreadPoolExecutor(JOBS) as pool:
+        for code, text in pool.map(one, enumerate(runs, n)):
+            log(text.strip())
+            if code not in (0, 3):
+                raise PortError(f"Messlauf mit Rueckgabewert {code} beendet")
+    build(exe, translate(rom, learn, log))
+    return exe
+
+
+def bundle(rom: Rom, learned: Path, exe: Path, args: list[str], log=print) -> Path:
+    """Eine einzige Programmdatei mit Modul, Startoptionen und SDL."""
+    if not list((learned / "learn").glob("*.txt")):
+        raise PortError(f"{learned}/learn enthaelt keine Messlaeufe; zuerst 'gbadecomp port' ausfuehren")
+    with tempfile.TemporaryDirectory() as t:
+        game = Path(t) / "spiel.gba"
+        game.write_bytes(rom.data)
+        build(exe, translate(rom, learned / "learn", log), _embed_source({"@/spiel.gba": game}, ["@/spiel.gba", *args]), static_sdl(log))
+    return exe

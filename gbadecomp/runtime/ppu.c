@@ -1,0 +1,201 @@
+/* Bildaufbau zeilenweise. Gedrehte und gestreckte Ebenen und Figuren entstehen auf Wunsch in hoeherer Aufloesung. */
+#include "gba.h"
+#define IO(a) m.io[(a) >> 1]
+#define CLEAR 0x8000u
+#define MAXW (SCREEN_W * MAX_HD)
+int hd = 1, screen_hd = 1;
+u16 screen[SCREEN_H * MAX_HD * SCREEN_W * MAX_HD];
+static u16 bg[4][MAXW], flat[4][SCREEN_W], obj[MAXW];
+static u8 obj_at[MAXW], obj_win[MAXW], win[MAXW];      /* obj_at: Rang, 4 = halbdurchsichtig, 8 = vorhanden */
+
+static u16 color(int i) { return ((u16 *)m.pal)[i] & 0x7FFF; }
+static void text_line(int n, int y, u16 *o) {
+    u32 ctl = IO(8 + 2 * n), size = ctl >> 14, chars = (ctl >> 2 & 3) << 14, map = (ctl >> 8 & 31) << 11, deep = ctl >> 7 & 1, sx = IO(0x10 + 4 * n) & 511;
+    if (ctl & 64) y -= y % ((IO(0x4C) >> 4 & 15) + 1);
+    u32 Y = (y + IO(0x12 + 4 * n)) & (size & 2 ? 511 : 255);
+    u32 row = map + (Y >> 3 & 31) * 64 + (Y >> 8 ? size == 3 ? 0x1000 : 0x800 : 0);
+    for (int x = -(int)(sx & 7); x < SCREEN_W; x += 8) {
+        u32 X = (x + sx) & (size & 1 ? 511 : 255), e = *(u16 *)(m.vram + ((row + (X >> 3 & 31) * 2 + (X >> 8 ? 0x800 : 0)) & 0xFFFF));
+        u32 line = e & 0x800 ? 7 - (Y & 7) : Y & 7, at = chars + (e & 1023) * (deep ? 64 : 32) + line * (deep ? 8 : 4);
+        int f = e >> 10 & 1;
+        if (at >= 0x10000) { for (int i = 0; i < 8; i++) if ((u32)(x + i) < SCREEN_W) o[x + i] = CLEAR; continue; }
+        const u8 *p = m.vram + at;
+        for (int i = 0; i < 8; i++) {
+            if ((u32)(x + i) >= SCREEN_W) continue;
+            int k = f ? 7 - i : i;
+            u32 c = deep ? p[k] : p[k >> 1] >> (k & 1) * 4 & 15;
+            o[x + i] = !c ? CLEAR : color(deep ? c : (e >> 12) * 16 + c);
+        }
+    }
+    int mh = (IO(0x4C) & 15) + 1;
+    if (ctl & 64 && mh > 1) for (int x = 0; x < SCREEN_W; x++) o[x] = o[x - x % mh];
+}
+static void affine_line(int n, int y, int sub, int S, u16 *o) {
+    u32 ctl = IO(8 + 2 * n), mode = IO(0) & 7, wrap = ctl >> 13 & 1, base = 0x20 + 16 * (n - 2), page = IO(0) & 16 ? 0xA000 : 0;
+    i32 pa = (i16)IO(base), pb = (i16)IO(base + 2), pc = (i16)IO(base + 4), pd = (i16)IO(base + 6), X = m.ref[n - 2][0], Y = m.ref[n - 2][1];
+    int mh = ctl & 64 ? (IO(0x4C) & 15) + 1 : 1, mv = ctl & 64 ? (IO(0x4C) >> 4 & 15) + 1 : 1;
+    if (mv > 1) { X -= y % mv * pb; Y -= y % mv * pd; sub = 0; }
+    X += pb * sub / S; Y += pd * sub / S;
+    int w = mode == 5 ? 160 : mode > 2 ? 240 : 128 << (ctl >> 14), h = mode == 5 ? 128 : mode > 2 ? 160 : w;
+    const u8 *map = m.vram + ((ctl >> 8 & 31) << 11), *chars = m.vram + ((ctl >> 2 & 3) << 14);
+    for (int x = 0; x < SCREEN_W * S; x++) {
+        int sx = mh > 1 ? (x / S - x / S % mh) * S : x;
+        i32 u = (X + (S == 1 ? pa * sx : pa * sx / S)) >> 8, v = (Y + (S == 1 ? pc * sx : pc * sx / S)) >> 8;
+        if (mode <= 2) {
+            if (wrap) { u &= w - 1; v &= w - 1; }
+            else if ((u32)u >= (u32)w || (u32)v >= (u32)w) { o[x] = CLEAR; continue; }
+            u32 at = map - m.vram + (v >> 3) * (w >> 3) + (u >> 3);
+            u32 c = at < 0x10000 ? chars[m.vram[at] * 64 + (v & 7) * 8 + (u & 7)] : 0;
+            o[x] = c ? color(c) : CLEAR;
+        } else if ((u32)u >= (u32)w || (u32)v >= (u32)h) o[x] = CLEAR;
+        else if (mode == 4) { u32 c = m.vram[page + v * 240 + u]; o[x] = c ? color(c) : CLEAR; }
+        else o[x] = ((u16 *)(m.vram + (mode == 5 ? page : 0)))[v * w + u] & 0x7FFF;
+    }
+}
+static const u8 obj_w[4][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}, {8, 8, 8, 8}}, obj_h[4][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}, {8, 8, 8, 8}};
+/* Welche Figuren liegen auf dieser Zeile; liefert, ob eine davon gedreht ist */
+static u8 found[128];
+static int n_found;
+static int obj_find(int y) {
+    int turned = 0;
+    n_found = 0;
+    if (!(IO(0) & 0x1000)) return 0;
+    for (int i = 0; i < 128; i++) {
+        const u16 *a = (u16 *)(m.oam + 8 * i);
+        int aff = a[0] >> 8 & 1, twice = a[0] >> 9 & 1;
+        if (!aff && twice) continue;
+        int h = obj_h[a[0] >> 14][a[1] >> 14] << (aff && twice);
+        if (((y - (a[0] & 255)) & 255) >= h || (a[0] >> 10 & 3) == 3) continue;
+        found[n_found++] = i;
+        turned |= aff;
+    }
+    return turned;
+}
+static void obj_line(int y, int sub, int S) {
+    int W = SCREEN_W * S, mode = IO(0) & 7, one = IO(0) >> 6 & 1;
+    memset(obj_at, 0, W); memset(obj_win, 0, W);
+    for (int j = 0; j < n_found; j++) {
+        const u16 *a = (u16 *)(m.oam + 8 * found[j]);
+        int aff = a[0] >> 8 & 1, twice = aff && a[0] >> 9 & 1, kind = a[0] >> 10 & 3, deep = a[0] >> 13 & 1, mos = a[0] >> 12 & 1;
+        int w = obj_w[a[0] >> 14][a[1] >> 14], h = obj_h[a[0] >> 14][a[1] >> 14], bw = w << twice, bh = h << twice;
+        int x0 = (i32)((u32)a[1] << 23) >> 23, tile = a[2] & 1023, prio = a[2] >> 10 & 3, pal = a[2] >> 12;
+        int mh = mos ? (IO(0x4C) >> 8 & 15) + 1 : 1, mv = mos ? (IO(0x4C) >> 12) + 1 : 1;
+        int row = (y - (a[0] & 255)) & 255, k = sub;
+        if (mv > 1) { row -= y % mv; if (row < 0) row = 0; k = 0; }
+        i32 pa = 256, pb = 0, pc = 0, pd = 256;
+        if (aff) { const u16 *p = (u16 *)(m.oam + (a[1] >> 9 & 31) * 32); pa = (i16)p[3]; pb = (i16)p[7]; pc = (i16)p[11]; pd = (i16)p[15]; }
+        if (mode >= 3 && tile < 512) continue;
+        int from = x0 < 0 ? 0 : x0 * S, to = (x0 + bw) * S;
+        if (to > W) to = W;
+        for (int x = from; x < to; x++) {
+            int dx = x - x0 * S, u, v;
+            if (mh > 1) { dx = (x / S - x / S % mh - x0) * S; if (dx < 0) dx = 0; }
+            if (aff) {
+                i32 cx = dx - bw * S / 2, cy = (row - bh / 2) * S + k;
+                u = ((pa * cx + pb * cy) / S + (w << 7)) >> 8; v = ((pc * cx + pd * cy) / S + (h << 7)) >> 8;
+                if (S == 1) { u = (pa * cx + pb * cy + (w << 7)) >> 8; v = (pc * cx + pd * cy + (h << 7)) >> 8; }
+                if ((u32)u >= (u32)w || (u32)v >= (u32)h) continue;
+            } else {
+                u = dx / S; v = row;
+                if (a[1] >> 12 & 1) u = w - 1 - u;
+                if (a[1] >> 13 & 1) v = h - 1 - v;
+            }
+            int t = one ? tile + (v >> 3) * (w >> 3 << deep) : (deep ? tile & ~1 : tile) + (v >> 3) * 32;
+            u32 at = 0x10000 + (((t + (u >> 3 << deep)) & 1023) << 5) + (deep ? (v & 7) * 8 + (u & 7) : (v & 7) * 4 + ((u & 7) >> 1));
+            u32 c = deep ? m.vram[at] : m.vram[at] >> (u & 1) * 4 & 15;
+            if (kind == 2) { if (c) obj_win[x] = 1; continue; }
+            if (obj_at[x] && prio >= (obj_at[x] & 3)) continue;
+            if (c) { obj[x] = color(256 + (deep ? c : pal * 16 + c)); obj_at[x] = 8 | prio | (kind == 1) << 2; }
+            else if (obj_at[x]) obj_at[x] = (obj_at[x] & ~3) | prio;       /* wie das Original: auch leere Punkte aendern den Rang */
+        }
+    }
+}
+static void windows(int y, int S) {
+    u32 d = IO(0);
+    int W = SCREEN_W * S;
+    if (!(d & 0xE000)) { memset(win, 63, W); return; }
+    memset(win, IO(0x4A) & 63, W);
+    if (d & 0x8000 && d & 0x1000) for (int x = 0; x < W; x++) if (obj_win[x]) win[x] = IO(0x4A) >> 8 & 63;
+    for (int n = 1; n >= 0; n--) {
+        if (!(d >> (13 + n) & 1)) continue;
+        int y1 = IO(0x44 + 2 * n) >> 8, y2 = IO(0x44 + 2 * n) & 255, x1 = IO(0x40 + 2 * n) >> 8, x2 = IO(0x40 + 2 * n) & 255, v = IO(0x48) >> 8 * n & 63;
+        if (y1 <= y2 ? y < y1 || y >= y2 : y < y1 && y >= y2) continue;
+        if (x1 > SCREEN_W) x1 = SCREEN_W;
+        if (x1 <= x2) { if (x2 > SCREEN_W) x2 = SCREEN_W; if (x2 > x1) memset(win + x1 * S, v, (x2 - x1) * S); }
+        else { memset(win + x1 * S, v, (SCREEN_W - x1) * S); memset(win, v, x2 * S); }
+    }
+}
+static u16 mix(u32 a, u32 b, u32 ea, u32 eb) {
+    u32 r = ((a & 31) * ea + (b & 31) * eb) >> 4, g = ((a >> 5 & 31) * ea + (b >> 5 & 31) * eb) >> 4, l = ((a >> 10 & 31) * ea + (b >> 10 & 31) * eb) >> 4;
+    return (r > 31 ? 31 : r) | (g > 31 ? 31 : g) << 5 | (l > 31 ? 31 : l) << 10;
+}
+static void compose(u16 *out, int W, const u16 *const layer[4], u32 shown) {
+    int id[4], pr[4], n = 0;
+    for (int p = 0; p < 4; p++) for (int i = 0; i < 4; i++) if (shown >> i & 1 && (IO(8 + 2 * i) & 3) == p) { id[n] = i; pr[n++] = p; }
+    u32 ctl = IO(0x50), first = ctl & 63, second = ctl >> 8 & 63, fx = ctl >> 6 & 3, ea = IO(0x52) & 31, eb = IO(0x52) >> 8 & 31, ey = IO(0x54) & 31;
+    if (ea > 16) ea = 16;
+    if (eb > 16) eb = 16;
+    if (ey > 16) ey = 16;
+    u16 back = color(0);
+    for (int x = 0; x < W; x++) {
+        u32 w = win[x], c[2] = {back, back}, l[2] = {5, 5};
+        int got = 0, op = w & 16 && obj_at[x] & 8 ? obj_at[x] & 3 : 9;
+        for (int j = 0; j < n && got < 2; j++) {
+            if (op <= pr[j]) { c[got] = obj[x]; l[got++] = 4; op = 9; if (got == 2) break; }
+            u32 v = layer[id[j]][x];
+            if (w >> id[j] & 1 && !(v & CLEAR)) { c[got] = v; l[got++] = id[j]; }
+        }
+        if (got < 2 && op != 9) { c[got] = obj[x]; l[got] = 4; }
+        u32 r = c[0];
+        if (l[0] == 4 && obj_at[x] & 4 && second >> l[1] & 1) r = mix(c[0], c[1], ea, eb);
+        else if (fx && w & 32 && first >> l[0] & 1) {
+            if (fx == 1) { if (second >> l[1] & 1) r = mix(c[0], c[1], ea, eb); }
+            else r = mix(c[0], fx == 2 ? 0x7FFF : 0, 16 - ey, ey);
+        }
+        out[x] = r;
+    }
+}
+static int line_hd = 1;         /* gilt fuer ein ganzes Bild */
+void ppu_line(int y) {
+    if (!y) line_hd = hd;
+    int S = line_hd, W = SCREEN_W * S;
+    u16 *out = screen + (size_t)y * S * W;
+    u32 d = IO(0), mode = d & 7;
+    static const u8 has[8] = {15, 7, 12, 4, 4, 4, 0, 0}, turns[8] = {0, 4, 12, 4, 4, 4, 0, 0};
+    u32 shown = d >> 8 & 15 & has[mode], turned = shown & turns[mode];
+    if (d & 0x80) for (int i = 0; i < W * S; i++) out[i] = 0x7FFF;
+    else {
+        int fine = obj_find(y);                                  /* lohnt sich die feine Aufloesung in dieser Zeile? */
+        for (int n = 2; n < 4; n++) if (turned >> n & 1) {
+            int b = 0x20 + 16 * (n - 2);
+            if (IO(b) != 256 || IO(b + 2) || IO(b + 4) || (IO(b + 6) != 256 && mode > 2) || m.ref[n - 2][0] & 255 || m.ref[n - 2][1] & 255) fine = 1;
+        }
+        int s = fine ? S : 1;
+        const u16 *layer[4];
+        for (int n = 0; n < 4; n++) {
+            layer[n] = bg[n];
+            if (!((shown & ~turned) >> n & 1)) continue;
+            text_line(n, y, flat[n]);
+            if (s == 1) layer[n] = flat[n];
+            else for (int x = 0; x < W; x++) bg[n][x] = flat[n][x / s];
+        }
+        for (int k = 0; k < s; k++) {
+            for (int n = 2; n < 4; n++) if (turned >> n & 1) affine_line(n, y, k, s, bg[n]);
+            obj_line(y, k, s);
+            windows(y, s);
+            compose(out + (size_t)k * W, SCREEN_W * s, layer, shown);
+        }
+        if (s < S) {
+            for (int x = W - 1; x >= 0; x--) out[x] = out[x / S];
+            for (int k = 1; k < S; k++) memcpy(out + (size_t)k * W, out, W * 2);
+        }
+    }
+    for (int n = 0; n < 2; n++) if (mode && mode < 6) { m.ref[n][0] += (i16)IO(0x22 + 16 * n); m.ref[n][1] += (i16)IO(0x26 + 16 * n); }
+}
+void ppu_frame(void) {
+    screen_hd = line_hd;
+    for (int n = 0; n < 2; n++) for (int k = 0; k < 2; k++) {
+        int b = 0x28 + 16 * n + 4 * k;
+        m.ref[n][k] = (i32)((IO(b) | (u32)IO(b + 2) << 16) << 4) >> 4;
+    }
+}

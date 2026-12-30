@@ -1,0 +1,61 @@
+# Spiele nach C übersetzen
+
+## Ablauf
+
+1. **Messen.** Ein Interpreter führt das Spiel aus und merkt sich Einsprünge ins Modul und Code, der im Arbeitsspeicher steht.
+2. **Suchen.** Von dort und vom Programmstart aus verfolgt der Übersetzer Sprünge, Sprungtabellen und Funktionszeiger durch das Modul.
+3. **Übersetzen.** Jede Funktion wird zu C. Flags werden nur berechnet, wenn jemand sie liest.
+4. **Bauen.** Das C wird mit der Laufzeit kompiliert. Unveränderte Teile kommen aus `~/.cache/gbadecomp`.
+
+Code im Modul ist unveränderlich und gilt immer. Code im Arbeitsspeicher wird vor der Ausführung mit dem übersetzten Stand verglichen; passt er nicht, übernimmt der Interpreter.
+
+```sh
+gbadecomp port spiel.gba --play                       # selbst spielen
+gbadecomp port spiel.gba --input demo.txt             # Eingabeskript, auch mehrfach
+gbadecomp port spiel.gba --frames 20000               # Zufallsspieler, länger
+```
+
+Weitere Läufe mit demselben Ordner ergänzen das Gelernte. Große Module ergeben über eine Million Befehle; das Bauen dauert dann einige Minuten.
+
+## Tasten
+
+Pfeiltasten, X = A, Y/Z = B, A = L, S = R, Eingabe = Start, Rücktaste = Select. Alles lässt sich im Menü neu belegen, Controller werden erkannt.
+
+| Taste | Wirkung |
+|---|---|
+| F12 oder Esc | Einstellungen |
+| F5 / F7 | Stand speichern / laden |
+| Tab halten | Schnelllauf |
+| F11 | Vollbild |
+
+Einstellungen und Spielstände liegen in `~/.local/share/gbadecomp`, wenn nicht `--save` etwas anderes sagt.
+
+## Startoptionen
+
+| Option | Bedeutung |
+|---|---|
+| `--hd N` | Auflösung 1 bis 8-fach |
+| `--smooth` | Kanten glätten |
+| `--lcd`, `--raster` | blasse Farben des Geräts, Bildpunktraster |
+| `--save DATEI.sav` | Spielstand |
+| `--interp`, `--stats` | ohne Übersetzung laufen, Statistik |
+| `--record DATEI`, `--input DATEI` | Eingaben aufzeichnen, abspielen |
+| `--frames N` | ohne Fenster N Bilder rechnen |
+| `--shots ORDNER --every N` | alle N Bilder ein Bildschirmfoto |
+| `--hash N` | alle N Bilder eine Prüfsumme des Zustands |
+| `--wav DATEI`, `--channels N` | Ton aufnehmen, Kanäle wählen (Summe aus 1, 2, 4, 8, 16, 32) |
+| `--save-state`, `--load-state` | Speicherabbild am Ende schreiben, am Anfang laden |
+
+## Eingabeskripte
+
+Je Zeile eine Bildnummer und die ab dann gehaltenen Tasten (`a b l r start select up down left right`). `tap` drückt nur kurz, eine Zeile ohne Tasten lässt los.
+
+```
+200 tap start
+300 right a
+360
+```
+
+## Eine einzige Datei
+
+`gbadecomp bundle` packt Übersetzung, Modul und SDL in ein Programm. Mit `--optionen` lassen sich Startoptionen fest einbauen. Es enthält das Spiel: nicht weitergeben.

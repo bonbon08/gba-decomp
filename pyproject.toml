@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gbadecomp"
+version = "0.1.0"
+description = "GBA-Module zerlegen und Spiele von ARM7TDMI nach C uebersetzen"
+readme = "README.md"
+license = "GPL-3.0-or-later AND Bitstream-Vera"
+license-files = ["LICENSE", "THIRD-PARTY.md", "LICENSES/*"]
+authors = [{ name = "bonbon08" }]
+keywords = ["gba", "arm7tdmi", "decompiler", "static recompilation"]
+requires-python = ">=3.11"
+dependencies = ["pillow>=10"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+gbadecomp = "gbadecomp.cli:main"
+
+[tool.setuptools]
+packages = ["gbadecomp"]
+
+[tool.setuptools.package-data]
+gbadecomp = ["ghidra/*.java", "runtime/*.c", "runtime/*.h"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

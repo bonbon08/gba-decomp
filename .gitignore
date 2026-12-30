@@ -1,0 +1,13 @@
+.venv/
+.tools/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+out/
+# Module und daraus Erzeugtes sind urheberrechtlich geschuetzt
+*.gba
+*.agb
+*.nds
+*.sav
+*.state
+*.bin
