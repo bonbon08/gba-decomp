@@ -102,6 +102,12 @@ def test_same_result_and_same_saves_as_on_the_pc(device, tmp_path):
     play([*run, exe], "--frames", 9, "--load-state", tmp_path / "sa", "--dump", tmp_path / "b")     # Stand vom PC geht auf dem Geraet weiter
     play([here], "--frames", 9, "--load-state", tmp_path / "sb", "--dump", tmp_path / "a")          # und umgekehrt
     assert (tmp_path / "a").read_bytes() == (tmp_path / "b").read_bytes()
+    (tmp_path / "s.txt").write_text("5 a\n12 left\n20\n")                   # Aufzeichnung vom PC laeuft auf dem Geraet und umgekehrt
+    play([here], "--frames", 600, "--input", tmp_path / "s.txt", "--capture", tmp_path / "ra", "--dump", tmp_path / "a")
+    play([*run, exe], "--frames", 9999, "--replay", tmp_path / "ra", "--dump", tmp_path / "b")
+    assert (tmp_path / "a").read_bytes() == (tmp_path / "b").read_bytes()
+    play([*run, exe], "--frames", 600, "--input", tmp_path / "s.txt", "--capture", tmp_path / "rb")
+    play([here], "--frames", 9999, "--replay", tmp_path / "rb")
 
 
 @pytest.mark.parametrize("name", [ready("rg350"), ready("switch")])

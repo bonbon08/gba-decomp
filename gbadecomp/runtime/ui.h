@@ -22,6 +22,7 @@ enum { SRC_ALL, SRC_KEYBOARD, SRC_PAD };
 typedef struct {
     int fullscreen, aspect, integer, volume, autofire, autokeys, slot, learn, start, turns;
     int scale, smooth, lcd, raster, blend;  /* -1: wie auf der Befehlszeile */
+    int perf, record;                        /* Leistungsanzeige, jedes Spiel aufzeichnen; -1: wie auf der Befehlszeile */
     char address[64];                        /* zuletzt beigetretenes Netzwerkspiel */
     char guid[40], pad_name[80], audio[128];
     Bind key[A_N][2], key2[A_STICK];
@@ -59,12 +60,13 @@ void input_release(void);                     /* alles loslassen, Gehaltenes bis
 extern int input_warp;                        /* Vorspultaste gedrueckt */
 
 /* Menue */
-enum { DO_NOTHING, DO_CLOSE, DO_RESTART, DO_QUIT, DO_STEP, DO_AUDIO, DO_TONE, DO_WINDOW, DO_MENU, DO_SAVE, DO_LOAD, DO_SOURCE, DO_PLAY, DO_TITLE, DO_NET, DO_RELOAD, DO_CONTINUE };
+enum { DO_NOTHING, DO_CLOSE, DO_RESTART, DO_QUIT, DO_STEP, DO_AUDIO, DO_TONE, DO_WINDOW, DO_MENU, DO_SAVE, DO_LOAD, DO_SOURCE, DO_PLAY, DO_TITLE, DO_NET, DO_RELOAD, DO_CONTINUE, DO_REPLAY };
 extern const int turn_times[5];                /* Netzwerkspiel reihum: Sekunden je Spieler */
 extern int menu_open;
 extern int starting;                          /* Startmenue: dahinter spielt sich das Spiel selbst */
 void menu_start(void);
 void menu_note(const char *s);
+const char *menu_replay(void);                /* gewaehlte Aufzeichnung */
 int menu_from(void);                          /* Netzwerkspiel beginnt mit: -1 von vorn, sonst Speicherplatz */
 extern int audio_ok;
 void ui_init(SDL_Renderer *r);

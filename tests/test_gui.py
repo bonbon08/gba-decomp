@@ -121,3 +121,8 @@ def test_cancel_and_failure(window):
     window.run([["/gibt/es/nicht"], ["/auch/nicht"]], "Fehler")
     wait(window, 10)
     assert "fehlgeschlagen" in window.status.text() and not window.queue
+
+
+def test_counter_and_recording_are_optional():
+    assert gui.Options(fps=2, record=True).args() == ["--fps", "2", "--rec"]
+    assert not {"--fps", "--rec"} & set(gui.Options().args())

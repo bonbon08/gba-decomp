@@ -48,6 +48,7 @@ Was trotzdem fehlt, führt der Interpreter aus.
 | [Bild auffrischen](docs/REMASTER.md) | Auflösung, Glättung, Grafikpakete, Profile |
 | [Mods und Spielstände](docs/MODS.md) | benutzen, anlegen, auf andere Rechner mitnehmen |
 | [Grafische Oberfläche](docs/GUI.md) | `gbadecomp gui` |
+| [Leistungsanzeige und Aufzeichnungen](docs/RECORDING.md) | Bilder je Sekunde, Spiele ohne Video aufzeichnen und abspielen |
 | [Module zerlegen](docs/ANALYSIS.md) | Grafik, Musik, Assembler, Pseudo-C, [Beispiel zum Exportieren](examples/export.py) |
 | [Getestet und Grenzen](docs/COMPATIBILITY.md) | was gemessen wurde, was fehlt |
 | [Mitmachen](CONTRIBUTING.md) | Fehlerberichte, Tests |

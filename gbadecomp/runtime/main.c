@@ -14,8 +14,11 @@
 #include "pack.h"
 #include "profile.h"
 #include "video.h"
+#include "record.h"
 int window_main(const char *title);
 int start_menu, keep_learning, window_scripted;
+const char *capture, *replay;           /* in diese Datei aufzeichnen, diese abspielen */
+extern int perf;
 char **self_args;                       /* fuer den Neustart mit anderen Mods */
 const char *demo_state, *demo_input, *ui_script;
 extern int fire_rate;
@@ -186,6 +189,10 @@ static int run(int argc, char **given) {
         else if (ARG("--profile")) { if (!profile_load(argv[++i])) { fprintf(stderr, "Profil %s nicht lesbar\n", argv[i]); return 1; } }
         else if (ARG("--pack")) { if (!pack_load(argv[++i])) { fprintf(stderr, "Grafikpaket %s nicht lesbar\n", argv[i]); return 1; } }
         else if (ARG("--dump-gfx")) pack_dump(dump_gfx = argv[++i]);
+        else if (ARG("--capture")) capture = argv[++i];
+        else if (ARG("--replay")) replay = argv[++i];
+        else if (!strcmp(argv[i], "--rec")) rec_auto = 1;
+        else if (ARG("--fps")) { perf = atoi(argv[++i]); if (perf < 0 || perf > 2) perf = 1; }
         else if (ARG("--demo-state")) demo_state = argv[++i];
         else if (ARG("--demo-input")) demo_input = argv[++i];
         else if (ARG("--keys")) ui_script = argv[++i];
@@ -258,7 +265,7 @@ static int run(int argc, char **given) {
     if (!frames) {
         char title[80];
         rom_title(title, sizeof title);
-        start_menu = !(play || learn || from || window_scripted || dump_gfx || recording());
+        start_menu = !(play || replay || capture || learn || from || window_scripted || dump_gfx || recording());
         keep_learning = !no_learn && !learn && use_translated && n_chunks;
         int r = window_main(*title ? title : "GBA");
         if (learn && !trace_save(learn)) { perror(learn); return 1; }
@@ -270,10 +277,16 @@ static int run(int argc, char **given) {
     FILE *w = 0;
     u32 bytes = 0, start = m.frame;
     if (wav) { if (!(w = fopen(wav, "wb"))) { perror(wav); return 1; } wav_head(w, 0); }
-    while (m.frame - start < frames) {
+    const char *no = capture ? rec_start(capture) : replay ? play_start(replay) : 0;
+    if (no) { fprintf(stderr, "%s: %s\n", capture ? capture : replay, no); return 1; }
+    u32 done = 0;                               /* bei der Wiedergabe springt m.frame */
+    if (replay) start = m.frame;
+    while (replay ? done < frames : m.frame - start < frames) {
         if (random) random_keys(m.frame);
         script_step(m.frame);
         script_note(m.frame);
+        if (!rec_frame()) break;
+        done++;
         u16 own = m.keys;
         game_frame(own);
         m.keys = own;
@@ -302,6 +315,8 @@ static int run(int argc, char **given) {
     if (keep_learning) learn_save();
     if (!pack_dump_save()) { perror(dump_gfx); return 1; }
     if (to && !state_save(to)) { perror(to); return 1; }
+    rec_stop();
+    if (replay) { printf("%s: %u Bilder\n", play_result(), done); if (play_differs()) return 4; }
     save_flush();
     script_end(m.frame);
     if (stats) stats_print();

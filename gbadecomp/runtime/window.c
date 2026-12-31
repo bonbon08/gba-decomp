@@ -12,6 +12,9 @@
 #include "profile.h"
 #include "pack.h"
 #include "video.h"
+#include "perf.h"
+#include "recomp.h"
+#include "record.h"
 extern const char *demo_state, *demo_input, *ui_script;
 extern int start_menu, keep_learning, window_scripted;
 extern char **self_args;
@@ -91,7 +94,7 @@ static int unsaved, played;                  /* neu begonnenes Spiel; Bilder sei
 /* Beim Verlassen von selbst sichern. Ein kurzer Blick in ein neues Spiel ueberschreibt den letzten Stand nicht */
 static void keep_state(void) {
     char path[1200];
-    if (starting || net_state == NET_PLAYING || !played || m.crashed || (unsaved && played < 1500 && state_exists(0))) return;
+    if (starting || net_state == NET_PLAYING || play_on() || !played || m.crashed || (unsaved && played < 1500 && state_exists(0))) return;
     state_path(0, path, sizeof path);
     if (!state_save(path)) perror(path);
     save_flush();
@@ -129,6 +132,35 @@ static void demo_frame(void) {
     game_frame(script_keys);
 }
 static int linked(void) { return link_state == LINK_ON; }
+/* --- Aufzeichnung: beginnt und endet mit dem Spiel --- */
+extern const char *capture, *replay;
+static void rec_follow(void) {
+    static int failed;
+    char s[120], t[20];
+    if (!rec_auto) failed = 0;
+    int want = rec_auto && !failed && !starting && !play_on() && net_state == NET_OFF && !link_state;
+    if (want && !rec_on() && !menu_open) {
+        const char *err = rec_start(capture);
+        capture = 0;
+        failed = err != 0;
+        snprintf(s, sizeof s, err ? "Aufzeichnen geht nicht: %s" : "Bewegungen werden aufgezeichnet", err);
+        tell(s, 100);
+    } else if (!want && rec_on()) {
+        int n = rec_stop();
+        rec_clock(n, t, sizeof t);
+        snprintf(s, sizeof s, "Aufzeichnung gespeichert: %s min", t);
+        if (n) { tell(s, 100); }
+    }
+}
+static const char *rec_line(void) {
+    static char s[80];
+    char a[20], b[20];
+    if (!rec_on() && !play_on()) return 0;
+    rec_clock(rec_now(), a, sizeof a); rec_clock(rec_total(), b, sizeof b);
+    if (rec_on()) snprintf(s, sizeof s, "Aufzeichnung %s", a); else snprintf(s, sizeof s, "Wiedergabe %s von %s", a, b);
+    return s;
+}
+
 static int hang_up(void) { SDL_PumpEvents(); return SDL_HasEvent(SDL_QUIT); }          /* waehrend auf den anderen GBA gewartet wird */
 static void begin_game(void) { save_mine(1); machine_reset(); profile_reset(); script_keys = 0; if (dev) SDL_ClearQueuedAudio(dev); }
 
@@ -221,6 +253,9 @@ int window_main(const char *title) {
     if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER)) fprintf(stderr, "Controller: %s\n", SDL_GetError());
     settings_load();
     pads_start();
+    if (set.perf >= 0) perf = set.perf;
+    if (set.record >= 0) rec_auto = set.record;
+    if (capture) rec_auto = 1;
     saved_view();
     if (ui_script && !(ui_file = fopen(ui_script, "r"))) { perror(ui_script); return 1; }
     int hurry = ui_file != 0;                  /* beim Pruefen nicht auf die Uhr warten */
@@ -246,23 +281,33 @@ int window_main(const char *title) {
     int tw = 0, th = 0, t_hd = 0, shown = 0, was = net_state, late = 0;
     u64 freq = SDL_GetPerformanceFrequency(), due = SDL_GetPerformanceCounter(), drawn = 0;
     unsaved = 1;
-    if (start_menu && set.start) { if (demo_input) script_load(demo_input); menu_start(); demo_begin(); }
+    if (start_menu && set.start && !replay) { if (demo_input) script_load(demo_input); menu_start(); demo_begin(); }
     else unsaved = !window_scripted;
+    int from_cli = replay != 0;                /* --replay: danach ist Schluss */
+    if (from_cli) { const char *err = play_start(replay); if (err) { fprintf(stderr, "%s: %s\n", replay, err); SDL_Quit(); return 1; } }
     int run = 1, loops = 0, reload = 0, dropped = 0;        /* dropped: nicht gezeichnete Bilder in Folge */
 #define DO(what) do { \
         switch (what) { \
         case DO_CLOSE: menu_open = 0; input_release(); break; \
         case DO_RESTART: \
             menu_open = 0; input_release(); unsaved = 1; played = 0; save_flush(); \
-            if (net_state == NET_PLAYING) net_start((NetRules){.turns = turn_times[set.turns]}, 0); else begin_game(); \
+            if (play_on()) { play_start(replay); break; } \
+            if (net_state == NET_PLAYING) net_start((NetRules){.turns = turn_times[set.turns]}, 0); else { begin_game(); rec_mark(); } \
             break; \
         case DO_PLAY: input_release(); unsaved = 1; played = 0; menu_open = starting = shown = 0; begin_game(); break; \
-        case DO_TITLE: input_release(); link_leave(); keep_state(); net_leave(); was = NET_OFF; menu_start(); demo_begin(); if (dev) SDL_ClearQueuedAudio(dev); break; \
+        case DO_TITLE: input_release(); link_leave(); keep_state(); rec_stop(); play_stop(); net_leave(); was = NET_OFF; menu_start(); demo_begin(); if (dev) SDL_ClearQueuedAudio(dev); break; \
         case DO_NET: { \
             int slot_ = menu_from(); \
             begin_game(); \
             if (slot_ >= 0 && !state_action(0, slot_)) { demo_begin(); menu_note(toast); toast_left = 0; break; } \
             net_start((NetRules){.turns = turn_times[set.turns]}, slot_ >= 0); break; } \
+        case DO_REPLAY: { \
+            input_release(); \
+            const char *e_ = play_start(replay = menu_replay()); \
+            if (e_) { demo_begin(); menu_note(e_); break; } \
+            menu_open = starting = 0; shown = 1000; \
+            tell("Wiedergabe · " MENU_KEY ": Menü", 150); \
+            if (dev) SDL_ClearQueuedAudio(dev); break; } \
         case DO_QUIT: run = 0; break; \
         case DO_RELOAD: run = 0; reload = 1; break; \
         case DO_AUDIO: audio_open(); audio_tone(); break; \
@@ -271,17 +316,19 @@ int window_main(const char *title) {
         case DO_MENU: input_release(); menu_show(); if (dev) SDL_ClearQueuedAudio(dev); break; \
         case DO_SAVE: case DO_LOAD: case DO_CONTINUE: \
             if (net_state == NET_PLAYING) { tell("Speicherstände gehen im Netzwerkspiel nicht", 100); break; } \
+            if (play_on()) { tell("Speicherstände gehen bei der Wiedergabe nicht", 100); break; } \
             if (linked()) { tell("Mit eingestecktem Linkkabel gehen keine Speicherstände", 100); break; } \
             if (starting) { \
                 input_release(); begin_game(); \
                 if (state_action(0, (what) == DO_CONTINUE ? 0 : set.slot)) { menu_open = starting = 0; shown = 1000; input_release(); } else { demo_begin(); menu_note(toast); toast_left = 0; } \
                 break; \
             } \
-            menu_open = 0; input_release(); state_action((what) == DO_SAVE, set.slot); input_release(); break; \
+            menu_open = 0; input_release(); if (state_action((what) == DO_SAVE, set.slot) && (what) == DO_LOAD) rec_mark(); input_release(); break; \
         } } while (0)
     while (run) {
         SDL_Event e;
         int todo;
+        perf_lap(PERF_WAIT);
         ui_replay(r, loops++);
         while (SDL_PollEvent(&e)) {
             pads_event(&e);
@@ -318,6 +365,7 @@ int window_main(const char *title) {
         if (was == NET_PLAYING && net_state != NET_PLAYING) { input_release(); menu_start(); demo_begin(); }
         if (menu_open && news) { menu_note(news); toast_left = 0; }
         was = net_state;
+        rec_follow();
         int moved = 0, fast = 0;
         if (net_state == NET_PLAYING) {       /* laeuft auch bei offenem Menue weiter, sonst staenden alle */
             net_keys(menu_open ? 0 : input_keys);
@@ -329,6 +377,11 @@ int window_main(const char *title) {
             m.keys = script_keys; script_step(m.frame); script_keys = m.keys;
             if (!menu_open) m.keys |= input_keys;
             script_note(m.frame);
+            if (!rec_frame()) {
+                if (from_cli) { printf("%s\n", play_result()); run = 0; }
+                else { char s_[160]; snprintf(s_, sizeof s_, "%s", play_result()); DO(DO_TITLE); menu_note(s_); }
+                continue;
+            }
             game_frame(m.keys);
             fast = input_warp && !link_state;
             moved = 1;
@@ -339,15 +392,18 @@ int window_main(const char *title) {
         if (fast && !ui_file) {               /* vorspulen: nur ab und zu zeichnen */
             audio_drop();
             due = now;
-            if (now - drawn < freq / 30) continue;
+            if (now - drawn < freq / 30) { perf_lap(PERF_GAME); perf_loop(m.frame, 0, n_interp); continue; }
         } else audio_frame(menu_open && !starting && net_state != NET_PLAYING && !link_state);
+        perf_lap(PERF_GAME);
+        int seen = !no_picture;
         if (!no_picture) {
         static u32 *px; static int pw, ph;
         int from = 0, to = 0;
         SDL_FRect dst = picture(r);
         hd_limit = (int)(dst.h + SCREEN_H - 1) / SCREEN_H;        /* feiner als der Bildschirm zu rechnen, kostet nur Zeit; gilt ab dem naechsten Bild */
         if (hd_limit < 1) hd_limit = 1; else if (hd_limit > MAX_HD) hd_limit = MAX_HD;
-        if (moved || menu_open || !t) { video_image(&px, &pw, &ph); video_changed(&from, &to); }        /* im Menue koennen sich die Bildeinstellungen aendern */
+        if (moved || menu_open || !t) { video_image(&px, &pw, &ph); video_changed(&from, &to); }
+        perf_lap(PERF_PICTURE);        /* im Menue koennen sich die Bildeinstellungen aendern */
         if (!t || pw != tw || ph != th || t_hd != hd) {
             if (t) SDL_DestroyTexture(t);
             #ifdef HANDHELD
@@ -364,6 +420,7 @@ int window_main(const char *title) {
         SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
         SDL_RenderClear(r);
         SDL_RenderCopyF(r, t, 0, &dst);
+        perf_draw(r, rec_line());
         if (menu_open) menu_draw(r);
         else if (toast_left) { toast_left--; ui_banner(r, toast); }
         else if (net_turn() >= 0 && !(net_frame() / 120 % 4)) { char s_[80]; if (net_turn() == net_seat) snprintf(s_, sizeof s_, "Du steuerst"); else snprintf(s_, sizeof s_, "Spieler %d steuert", net_turn() + 1); ui_banner(r, s_); }
@@ -382,6 +439,8 @@ int window_main(const char *title) {
         SDL_RenderPresent(r);
         drawn = now;
         }
+        perf_lap(PERF_OUTPUT);
+        perf_loop(m.frame, seen, n_interp);
         if (hurry) { if (net_state != NET_OFF || menu_open) SDL_Delay(1); continue; }
         due += freq * FRAME_CYCLES / CLOCK;
         now = SDL_GetPerformanceCounter();
@@ -392,6 +451,7 @@ int window_main(const char *title) {
         while ((now = SDL_GetPerformanceCounter()) < due) SDL_Delay((due - now) * 1000 / freq > 1 ? (due - now) * 1000 / freq - 1 : 0);
     }
     keep_state();
+    rec_stop(); play_stop();
     net_leave();
     link_leave();
     learn_save();

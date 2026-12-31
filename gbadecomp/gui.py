@@ -45,10 +45,13 @@ class Options:
     lcd: bool = False
     raster: bool = False
     autofire: int = 0
+    fps: int = 0                                                        # Leistungsanzeige: 1 kurz, 2 ausfuehrlich
+    record: bool = False
 
     def args(self) -> list[str]:
         return [*(["--hd", str(self.hd)] if self.hd > 1 else []), *(["--aa", str(self.aa)] if self.aa else []),
-                *(f"--{n}" for n in ("blend", "lcd", "raster") if getattr(self, n)), *(["--autofire", str(self.autofire)] if self.autofire else [])]
+                *(f"--{n}" for n in ("blend", "lcd", "raster") if getattr(self, n)), *(["--autofire", str(self.autofire)] if self.autofire else []),
+                *(["--fps", str(self.fps)] if self.fps else []), *(["--rec"] if self.record else [])]
 
 
 @dataclass
@@ -318,11 +321,18 @@ class Window(QMainWindow):
         self.lcd = QCheckBox("Blasse LCD-Farben")
         self.raster = QCheckBox("Bildpunktraster")
         self.use_pack = QCheckBox("Grafikpaket verwenden")
+        self.fps = QComboBox()
+        for i, text in enumerate(("aus", "Bilder je Sekunde", "ausführlich")):
+            self.fps.addItem(text, i)
+        self.record = QCheckBox("Bewegungen aufzeichnen")
+        self.record.setToolTip("Ansehen im Startmenü des Spiels unter „Aufzeichnungen“. Gespeichert werden nur die Eingaben, eine Stunde braucht meist unter einem Megabyte.")
         form = QFormLayout()
         form.addRow("Auflösung:", self.hd)
         form.addRow("Kantenglättung:", self.aa)
         form.addRow("Dauerfeuer:", self.autofire)
+        form.addRow("Leistungsanzeige:", self.fps)
         form.addRow(row(self.blend, self.lcd, self.raster, self.use_pack))
+        form.addRow(self.record)
         self.play_button = button("Spiel starten", self.play)
         self.play_note = hint("Wurden im Spiel mit F12 eigene Bildeinstellungen gespeichert, gehen sie diesen vor.")
         lay.addWidget(group("2. Einstellen und spielen", form, row(self.play_button), self.play_note))
@@ -565,7 +575,8 @@ class Window(QMainWindow):
         self.progress.setVisible(not idle)
 
     def options(self) -> Options:
-        return Options(self.hd.currentData(), self.aa.currentData(), self.blend.isChecked(), self.lcd.isChecked(), self.raster.isChecked(), self.autofire.value())
+        return Options(self.hd.currentData(), self.aa.currentData(), self.blend.isChecked(), self.lcd.isChecked(), self.raster.isChecked(), self.autofire.value(),
+                       self.fps.currentData(), self.record.isChecked())
 
     def with_pack(self) -> bool:
         return self.use_pack.isEnabled() and self.use_pack.isChecked()

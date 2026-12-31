@@ -32,7 +32,7 @@ gbadecomp bundle game.gba --learned out/port/game -o game      # pack everything
 ```
 
 More: [refreshing the picture](docs/REMASTER.en.md), [mods and saves](docs/MODS.en.md), [graphical interface](docs/GUI.en.md),
-[other devices](docs/DEVICES.en.md). `python examples/export.py game.gba -o export` exports graphics and music and writes a page to browse them. Program messages, the menus and the
+[other devices](docs/DEVICES.en.md), [performance display and recordings](docs/RECORDING.en.md). `python examples/export.py game.gba -o export` exports graphics and music and writes a page to browse them. Program messages, the menus and the
 remaining pages in [docs](docs) are in German.
 
 ## Licence

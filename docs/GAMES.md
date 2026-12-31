@@ -89,6 +89,7 @@ Spielstände liegen in `~/.local/share/gbadecomp`, wenn nicht `--save` etwas and
 | `--net-host GÄSTE`, `--net-join ADRESSE`, `--net-port`, `--net-turns SEKUNDEN` | Netzwerkspiel ohne Fenster, braucht `--frames` |
 | `--interp`, `--stats` | ohne Übersetzung laufen, Statistik |
 | `--record DATEI`, `--input DATEI` | Eingaben aufzeichnen, abspielen |
+| `--fps 1\|2`, `--rec`, `--capture DATEI`, `--replay DATEI` | [Leistungsanzeige, Bewegungen aufzeichnen und abspielen](RECORDING.md) |
 | `--frames N` | ohne Fenster N Bilder rechnen |
 | `--shots ORDNER --every N` | alle N Bilder ein Bildschirmfoto |
 | `--hash N` | alle N Bilder eine Prüfsumme des Zustands |
