@@ -66,6 +66,10 @@ static SDL_FRect picture(SDL_Renderer *r) {
     return (SDL_FRect){(int)((w - pw) / 2), (int)((h - ph) / 2), pw, ph};
 }
 static void apply_window(SDL_Window *w) {
+#ifdef __SWITCH__                               /* fuellt immer den Bildschirm; SDLs Vollbild zeigt dort nur einen Ausschnitt */
+    (void)w;
+    return;
+#endif
     if (SDL_SetWindowFullscreen(w, set.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)) fprintf(stderr, "Vollbild: %s\n", SDL_GetError());
 }
 
@@ -222,7 +226,9 @@ int window_main(const char *title) {
     int hurry = ui_file != 0;                  /* beim Pruefen nicht auf die Uhr warten */
     char head[400];
     snprintf(head, sizeof head, "%s - " MENU_KEY ": Einstellungen", title);
-    SDL_Window *w = SDL_CreateWindow(head, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 640, SDL_WINDOW_RESIZABLE);
+    int wide, high;
+    platform_window(&wide, &high);
+    SDL_Window *w = SDL_CreateWindow(head, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, wide, high, SDL_WINDOW_RESIZABLE);
     SDL_Renderer *r = w ? SDL_CreateRenderer(w, -1, 0) : 0;
     if (!r) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     ui_init(r);

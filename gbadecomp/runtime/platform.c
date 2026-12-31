@@ -69,11 +69,14 @@ int file_replace(const char *from, const char *to) {
     return 0;
 }
 int platform_lock(int f) { (void)f; return 1; }
+/* Genau der Bildschirm: Handgeraet oder Fernseher. Beim Wechsel passt SDL ein Fenster mit SDL_WINDOW_RESIZABLE selbst an */
+void platform_window(int *w, int *h) { int tv = appletGetOperationMode() == AppletOperationMode_Console; *w = tv ? 1920 : 1280; *h = tv ? 1080 : 720; }
 #else
 #include <sys/file.h>
 int platform_lock(int f) { return !flock(f, LOCK_EX | LOCK_NB); }
 void platform_start(int argc, char **argv) { (void)argc; (void)argv; }
 void platform_end(void) {}
+void platform_window(int *w, int *h) { *w = 960; *h = 640; }
 int platform_again(char **argv) { execv("/proc/self/exe", argv); return 0; }
 unsigned platform_address(void) { return 0; }
 int file_replace(const char *from, const char *to) { return rename(from, to); }

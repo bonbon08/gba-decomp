@@ -94,6 +94,9 @@ static int hidden(int i) {
 #ifdef NO_LEARN
     if (i == M_LEARN) return 1;
 #endif
+#ifdef __SWITCH__
+    if (i == M_FULL) return 1;
+#endif
 #ifdef HANDHELD
     if (i == M_FULL || i == M_AUDIO || i == M_KEYS2 || i == M_HD || i == M_SMOOTH || i == M_BLEND || i == M_RASTER) return 1;       /* siehe saved_view */
 #endif
