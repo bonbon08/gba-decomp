@@ -105,7 +105,8 @@ def test_same_result_and_same_saves_as_on_the_pc(device, tmp_path):
 
 
 @pytest.mark.parametrize("name", [ready("rg350"), ready("switch")])
-def test_package_for_the_device(name, tmp_path):
+def test_package_for_the_device(name, tmp_path, monkeypatch):
+    monkeypatch.delenv("DEVKITPRO", raising=False)           # ohne eingerichtetes devkitPro, nur mit dem Cache
     if name == "rg350" and not shutil.which("mksquashfs"):
         pytest.skip("mksquashfs fehlt")
     t = targets.TARGETS[name]()

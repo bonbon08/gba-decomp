@@ -35,6 +35,7 @@ class Target:
     cflags: list[str]
     libs: list[str]
     finish: Callable[[Path, Path, str], None] = field(default=lambda elf, out, title: elf.replace(out))
+    env: dict[str, str] = field(default_factory=dict)        # zusaetzliche Umgebung beim Linken
 
 
 def _need(tool: str, package: str) -> str:
@@ -191,7 +192,8 @@ def switch(log=print) -> Target:
             elf.unlink(missing_ok=True)
     return Target("switch", ".nro", [str(root / "devkitA64/bin/aarch64-none-elf-gcc")],
                   [*arch, "-D__SWITCH__", "-DNO_LEARN=1", f"-I{nx}/include", f"-I{libs}/include", f"-I{libs}/include/SDL2"],
-                  [*arch, f"-specs={nx}/switch.specs", f"-L{libs}/lib", f"-L{nx}/lib", "-lSDL2", "-lEGL", "-lglapi", "-ldrm_nouveau", "-lstdc++", "-lnx", "-lm", "-lpthread"], finish)
+                  [*arch, f"-specs={nx}/switch.specs", f"-L{libs}/lib", f"-L{nx}/lib", "-lSDL2", "-lEGL", "-lglapi", "-ldrm_nouveau", "-lstdc++", "-lnx", "-lm", "-lpthread"], finish,
+                  {"DEVKITPRO": str(root)})                  # switch.specs sucht darueber switch.ld
 
 
 TARGETS: dict[str, Callable[..., Target]] = {"pi": pi, "rg350": rg350, "switch": switch}

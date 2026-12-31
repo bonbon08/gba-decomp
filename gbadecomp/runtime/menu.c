@@ -95,7 +95,7 @@ static int hidden(int i) {
     if (i == M_LEARN) return 1;
 #endif
 #ifdef HANDHELD
-    if (i == M_FULL || i == M_AUDIO || i == M_KEYS2) return 1;
+    if (i == M_FULL || i == M_AUDIO || i == M_KEYS2 || i == M_HD || i == M_SMOOTH || i == M_BLEND || i == M_RASTER) return 1;       /* siehe saved_view */
 #endif
     if (i == M_AUTOKEYS && !set.autofire) return 1;
     if (link_state && (i == M_SAVE || i == M_LOAD || i == M_SLOT)) return 1;                 /* die anderen koennen nicht mit zurueck */

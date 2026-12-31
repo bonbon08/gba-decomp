@@ -184,7 +184,8 @@ def build(exe: Path, tr: recomp.Translator | None = None, embed: tuple[dict[str,
     tmp = exe.with_name(f".{exe.name}.{os.getpid()}")       # ein laufendes Spiel nicht ueberschreiben
     if target:
         learns = "-DNO_LEARN=1" not in target.cflags
-        r = subprocess.run([*target.cc, "-s", *(["-rdynamic"] if learns else []), "-o", str(tmp), *map(str, objs), *target.libs], capture_output=True, text=True)
+        r = subprocess.run([*target.cc, "-s", *(["-rdynamic"] if learns else []), "-o", str(tmp), *map(str, objs), *target.libs], capture_output=True, text=True,
+                           env={**os.environ, **target.env})
         if r.returncode:
             raise PortError(f"{target.name}: {r.stderr[-3000:]}")
         target.finish(tmp, exe, title or exe.stem)

@@ -30,7 +30,7 @@ Die Werkzeuge holt das Programm beim ersten Mal selbst nach `~/.cache/gbadecomp/
 
 Alles lässt sich umbelegen.
 
-Schafft das Gerät keine 60 Bilder je Sekunde, lässt das Programm Bilder aus, statt das Spiel zu bremsen. Vergrößerung und Kantenglättung sind für die schwachen Geräte zu teuer.
+Schafft das Gerät keine 60 Bilder je Sekunde, lässt das Programm Bilder aus, statt das Spiel zu bremsen. Vergrößerung und Kantenglättung sind für die schwachen Geräte zu teuer; auf dem RG350M sind sie fest abgeschaltet.
 
 ## Spielstände
 
@@ -41,4 +41,5 @@ Die ZIP-Datei liegt auf der Switch unter `/switch/gbadecomp/`, auf dem RG350M im
 
 - Weiterlernen geht nur auf dem Pi, wenn dort `python3` und `gcc` installiert sind. Auf RG350M und Switch bleibt der Rest beim Interpreter.
 - Geprüft sind Pi und RG350M mit QEMU und den Bibliotheken des Geräts: gleiche Bilder, gleiche Speicherstände wie am PC. Beim RG350M gegen die Bibliotheken von OpenDingux 2022-09-22.
-- Auf echten Geräten ist noch nichts ausprobiert, die Switch-Fassung lief bisher überhaupt nicht: gebaut, aber nicht gestartet. Rückmeldungen sind willkommen.
+- Auf einem echten RG350M gemessen (Mario & Luigi, ohne Bildausgabe): rund 10 ms je Bild, für 60 Bilder je Sekunde sind höchstens 16,7 ms erlaubt.
+- Auf einer echten Switch startet das Programm; ausführlich ausprobiert ist es dort nicht. Rückmeldungen sind willkommen.

@@ -200,6 +200,9 @@ static void saved_view(void) {
     if (set.lcd >= 0) lcd = set.lcd;
     if (set.raster >= 0) raster = set.raster;
     if (set.blend >= 0) blend = set.blend;
+#ifdef HANDHELD                                 /* 2-fach mit Glaettung kostet auf dem RG350M ueber 40 ms je Bild. Den Bildschirm fuellt der Grafikchip */
+    hd = 1; smooth = raster = blend = 0;
+#endif
 }
 int window_main(const char *title) {
 #ifdef SDL_HINT_APP_NAME
@@ -337,7 +340,11 @@ int window_main(const char *title) {
         if (moved || menu_open || !t) { video_image(&px, &pw, &ph); video_changed(&from, &to); }        /* im Menue koennen sich die Bildeinstellungen aendern */
         if (!t || pw != tw || ph != th || t_hd != hd) {
             if (t) SDL_DestroyTexture(t);
+            #ifdef HANDHELD
+            SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");        /* 240 auf 320 Punkte: sonst sind die Spalten verschieden breit */
+#else
             SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, hd > 1 ? "1" : "0");
+#endif
             t = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tw = pw, th = ph);
             SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
             from = 0; to = ph; t_hd = hd;

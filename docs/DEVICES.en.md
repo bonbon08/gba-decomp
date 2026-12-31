@@ -30,7 +30,7 @@ The first time, the program fetches the tools itself into `~/.cache/gbadecomp/ge
 
 Everything can be remapped.
 
-If the device cannot draw 60 frames per second, the program drops frames instead of slowing the game down. Upscaling and smoothing cost too much on the weak devices.
+If the device cannot draw 60 frames per second, the program drops frames instead of slowing the game down. Upscaling and smoothing cost too much on the weak devices; on the RG350M they are always off.
 
 ## Saves
 
@@ -41,4 +41,5 @@ The ZIP file is in `/switch/gbadecomp/` on the Switch and in the home folder (`H
 
 - Keep learning only works on the Pi, if `python3` and `gcc` are installed there. On the RG350M and Switch the rest stays with the interpreter.
 - Pi and RG350M were checked with QEMU and the libraries of the device: same pictures and same save states as on the PC. For the RG350M against the libraries of OpenDingux 2022-09-22.
-- Nothing has been tried on real devices yet, and the Switch version has never run at all: it was built, not started. Feedback is welcome.
+- Measured on a real RG350M (Mario & Luigi, without display output): about 10 ms per frame; 60 frames per second allow 16.7 ms.
+- The program starts on a real Switch, but has not been tested thoroughly there. Feedback is welcome.

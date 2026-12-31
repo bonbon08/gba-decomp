@@ -13,25 +13,36 @@ static _Thread_local u16 bg[4][MAXW], obj[MAXW];
 static u16 flat[4][SCREEN_W];
 static _Thread_local u8 obj_at[MAXW], obj_win[MAXW], win[MAXW];      /* obj_at: Rang, 4 = halbdurchsichtig, 8 = vorhanden */
 
+static u8 blank[4];                     /* in flat steht nur Durchsichtiges */
+static _Thread_local int obj_from, obj_to, obj_ranks, obj_semi;      /* was obj_line hinterlaesst: Spalten, Raenge (Bits), Halbdurchsichtiges */
+
 static u16 color(int i) { return ((u16 *)m.pal)[i] & 0x7FFF; }
 static void text_line(int n, int y, u16 *o) {
     u32 ctl = IO(8 + 2 * n), size = ctl >> 14, chars = (ctl >> 2 & 3) << 14, map = (ctl >> 8 & 31) << 11, deep = ctl >> 7 & 1, sx = IO(0x10 + 4 * n) & 511;
     if (ctl & 64) y -= y % ((IO(0x4C) >> 4 & 15) + 1);
     u32 Y = (y + IO(0x12 + 4 * n)) & (size & 2 ? 511 : 255);
     u32 row = map + (Y >> 3 & 31) * 64 + (Y >> 8 ? size == 3 ? 0x1000 : 0x800 : 0);
+    int some = 0;
     for (int x = -(int)(sx & 7); x < SCREEN_W; x += 8) {
         u32 X = (x + sx) & (size & 1 ? 511 : 255), e = *(u16 *)(m.vram + ((row + (X >> 3 & 31) * 2 + (X >> 8 ? 0x800 : 0)) & 0xFFFF));
         u32 line = e & 0x800 ? 7 - (Y & 7) : Y & 7, at = chars + (e & 1023) * (deep ? 64 : 32) + line * (deep ? 8 : 4);
         int f = e >> 10 & 1;
         if (at >= 0x10000) { for (int i = 0; i < 8; i++) if ((u32)(x + i) < SCREEN_W) o[x + i] = CLEAR; continue; }
         const u8 *p = m.vram + at;
-        for (int i = 0; i < 8; i++) {
-            if ((u32)(x + i) >= SCREEN_W) continue;
-            int k = f ? 7 - i : i;
-            u32 c = deep ? p[k] : p[k >> 1] >> (k & 1) * 4 & 15;
-            o[x + i] = !c ? CLEAR : color(deep ? c : (e >> 12) * 16 + c);
+        int whole = x >= 0 && x <= SCREEN_W - 8;
+        u16 part[8], *q = whole ? o + x : part;
+        u32 lo = *(u32 *)p, hi = deep ? *(u32 *)(p + 4) : 0;
+        if (!(lo | hi)) for (int i = 0; i < 8; i++) q[i] = CLEAR;
+        else {
+            const u16 *pal = (u16 *)m.pal + (deep ? 0 : (e >> 12) * 16);
+            int k = f ? 7 : 0, step = f ? -1 : 1;
+            some = 1;
+            if (deep) for (int i = 0; i < 8; i++, k += step) { u32 c = p[i]; q[k] = c ? pal[c] & 0x7FFF : CLEAR; }
+            else for (int i = 0; i < 8; i++, k += step, lo >>= 4) { u32 c = lo & 15; q[k] = c ? pal[c] & 0x7FFF : CLEAR; }
         }
+        if (!whole) for (int i = 0; i < 8; i++) if ((u32)(x + i) < SCREEN_W) o[x + i] = part[i];
     }
+    blank[n] = !some;
     int mh = (IO(0x4C) & 15) + 1;
     if (ctl & 64 && mh > 1) for (int x = 0; x < SCREEN_W; x++) o[x] = o[x - x % mh];
 }
@@ -57,6 +68,18 @@ static void affine_line(int n, int y, int sub, int S, u16 *o) {
     X += pb * sub / S; Y += pd * sub / S;
     int w = mode == 5 ? 160 : mode > 2 ? 240 : 128 << (ctl >> 14), h = mode == 5 ? 128 : mode > 2 ? 160 : w;
     const u8 *map = m.vram + ((ctl >> 8 & 31) << 11), *chars = m.vram + ((ctl >> 2 & 3) << 14);
+    if (S == 1 && mh == 1 && mode <= 2 && !pack_on) {           /* der haeufigste Fall */
+        u32 at0 = map - m.vram, row = ctl >> 14, U = X, V = Y;
+        const u16 *pal = (u16 *)m.pal;
+        for (int x = 0; x < SCREEN_W; x++, U += pa, V += pc) {
+            u32 u = (i32)U >> 8, v = (i32)V >> 8;
+            if (wrap) { u &= w - 1; v &= w - 1; }
+            else if ((u | v) >= (u32)w) { o[x] = CLEAR; continue; }
+            u32 at = at0 + (v >> 3 << (4 + row)) + (u >> 3), c = at < 0x10000 ? chars[m.vram[at] * 64 + (v & 7) * 8 + (u & 7)] : 0;
+            o[x] = c ? pal[c] & 0x7FFF : CLEAR;
+        }
+        return;
+    }
     for (int x = 0; x < SCREEN_W * S; x++) {
         int sx = mh > 1 ? (x / S - x / S % mh) * S : x;
         i32 u = (X + (S == 1 ? pa * sx : pa * sx / S)) >> 8, v = (Y + (S == 1 ? pc * sx : pc * sx / S)) >> 8;
@@ -101,9 +124,41 @@ static int obj_find(int y) {
     }
     return turned;
 }
+/* eine ungedrehte Figur ohne Mosaik in Originalgroesse, kachelweise */
+static void obj_plain(const u16 *a, int w, int h, int row, int one, int from, int to) {
+    int x0 = (i32)((u32)a[1] << 23) >> 23, deep = a[0] >> 13 & 1, kind = a[0] >> 10 & 3, prio = a[2] >> 10 & 3, flip = a[1] >> 12 & 1, tile = a[2] & 1023;
+    int v = a[1] >> 13 & 1 ? h - 1 - row : row, t = one ? tile + (v >> 3) * (w >> 3 << deep) : (deep ? tile & ~1 : tile) + (v >> 3) * 32;
+    const u16 *pal = (u16 *)m.pal + 256 + (deep ? 0 : (a[2] >> 12) * 16);
+    u8 mark = 8 | prio | (kind == 1) << 2;
+    for (int n = 0; n < w >> 3; n++) {
+        int x = x0 + n * 8;
+        if (x + 8 <= from || x >= to) continue;
+        const u8 *p = m.vram + 0x10000 + (((t + ((flip ? (w >> 3) - 1 - n : n) << deep)) & 1023) << 5) + (v & 7) * (deep ? 8 : 4);
+        u32 bits = *(u32 *)p;
+        int whole = x >= from && x + 8 <= to;
+        if (whole && !bits && (!deep || !*(u32 *)(p + 4))) {           /* leer: zaehlt nur, wo schon eine Figur steht */
+            u32 there[2];
+            memcpy(there, obj_at + x, 8);
+            if (kind == 2 || !(there[0] | there[1])) continue;
+        }
+        for (int i = 0; i < 8; i++, bits >>= 4) {
+            int X = x + (flip ? 7 - i : i);
+            u32 c = deep ? p[i] : bits & 15;
+            if (!whole && (X < from || X >= to)) continue;
+            if (kind == 2) { if (c) obj_win[X] = 1; continue; }
+            u32 was = obj_at[X];
+            if (was && prio >= (int)(was & 3)) continue;
+            if (c) { obj[X] = pal[c] & 0x7FFF; obj_at[X] = mark; }
+            else if (was) obj_at[X] = (was & ~3) | prio;
+        }
+    }
+}
 static void obj_line(int y, int sub, int S, int x0_, int x1_) {      /* nur die Spalten von x0_ bis x1_ */
     int W = SCREEN_W * S, mode = IO(0) & 7, one = IO(0) >> 6 & 1;
-    memset(obj_at, 0, W); memset(obj_win, 0, W);
+    obj_from = W; obj_to = 0; obj_ranks = obj_semi = 0;
+    if (IO(0) & 0x8000) memset(obj_win, 0, W);
+    if (!n_found) return;
+    memset(obj_at, 0, W);
     for (int j = 0; j < n_found; j++) {
         const u16 *a = (u16 *)(m.oam + 8 * found[j]);
         int aff = a[0] >> 8 & 1, twice = aff && a[0] >> 9 & 1, kind = a[0] >> 10 & 3, deep = a[0] >> 13 & 1, mos = a[0] >> 12 & 1;
@@ -121,6 +176,13 @@ static void obj_line(int y, int sub, int S, int x0_, int x1_) {      /* nur die 
         if (to > W) to = W;
         if (from < x0_ * S) from = x0_ * S;
         if (to > x1_ * S) to = x1_ * S;
+        if (from >= to) continue;
+        if (kind != 2) {
+            if (from < obj_from) obj_from = from;
+            if (to > obj_to) obj_to = to;
+            obj_ranks |= 1 << prio; obj_semi |= kind == 1;
+        }
+        if (S == 1 && !aff && !mos && !q) { obj_plain(a, w, h, row, one, from, to); continue; }
         for (int x = from; x < to; x++) {
             int dx = x - x0 * S, u, v, fu = 0, fv = 0;
             if (mh > 1) { dx = (x / S - x / S % mh - x0) * S; if (dx < 0) dx = 0; }
@@ -150,7 +212,7 @@ static void obj_line(int y, int sub, int S, int x0_, int x1_) {      /* nur die 
 static void windows(int y, int S) {
     u32 d = IO(0);
     int W = SCREEN_W * S;
-    if (!(d & 0xE000)) { memset(win, 63, W); return; }
+    if (!(d & 0xE000)) return;                  /* compose sieht dann nicht hin */
     memset(win, IO(0x4A) & 63, W);
     if (d & 0x8000 && d & 0x1000) for (int x = 0; x < W; x++) if (obj_win[x]) win[x] = IO(0x4A) >> 8 & 63;
     for (int n = 1; n >= 0; n--) {
@@ -166,30 +228,42 @@ static u16 mix(u32 a, u32 b, u32 ea, u32 eb) {
     u32 r = ((a & 31) * ea + (b & 31) * eb) >> 4, g = ((a >> 5 & 31) * ea + (b >> 5 & 31) * eb) >> 4, l = ((a >> 10 & 31) * ea + (b >> 10 & 31) * eb) >> 4;
     return (r > 31 ? 31 : r) | (g > 31 ? 31 : g) << 5 | (l > 31 ? 31 : l) << 10;
 }
+/* Von hinten nach vorn: jede Ebene legt sich ueber das Bisherige. Wo gemischt wird, bleibt auch das Zweitoberste stehen. Oben steht, wem ein Punkt gehoert */
 static void compose(u16 *out, int from, int W, const u16 *const layer[4], u32 shown) {
-    int id[4], pr[4], n = 0;
-    for (int p = 0; p < 4; p++) for (int i = 0; i < 4; i++) if (shown >> i & 1 && (IO(8 + 2 * i) & 3) == p) { id[n] = i; pr[n++] = p; }
+    static _Thread_local u32 top[MAXW], under[MAXW];
     u32 ctl = IO(0x50), first = ctl & 63, second = ctl >> 8 & 63, fx = ctl >> 6 & 3, ea = IO(0x52) & 31, eb = IO(0x52) >> 8 & 31, ey = IO(0x54) & 31;
     if (ea > 16) ea = 16;
     if (eb > 16) eb = 16;
     if (ey > 16) ey = 16;
+    int framed = IO(0) & 0xE000, objects = n_found && obj_to > obj_from, semi = objects && obj_semi, plain = !semi && (!fx || !first || (fx > 1 && !ey));
+    int a = objects && obj_from > from ? obj_from : from, b = objects && obj_to < W ? obj_to : W;
     u16 back = color(0);
+    if (plain) for (int x = from; x < W; x++) out[x] = back;
+    else for (int x = from; x < W; x++) top[x] = under[x] = back | 5 << 16;
+    for (int p = 3; p >= 0; p--) {
+        for (int i = 3; i >= 0; i--) {
+            if (!(shown >> i & 1) || (IO(8 + 2 * i) & 3) != p || blank[i]) continue;
+            const u16 *l = layer[i];
+            if (plain && !framed) { for (int x = from; x < W; x++) { u32 v = l[x]; if (!(v & CLEAR)) out[x] = v; } }
+            else if (plain) { for (int x = from; x < W; x++) { u32 v = l[x]; if (!(v & CLEAR) && win[x] >> i & 1) out[x] = v; } }
+            else for (int x = from; x < W; x++) { u32 v = l[x]; if (!(v & CLEAR) && (!framed || win[x] >> i & 1)) { under[x] = top[x]; top[x] = v | i << 16; } }
+        }
+        if (!objects || !(obj_ranks >> p & 1)) continue;
+        for (int x = a; x < b; x++) {
+            u32 is = obj_at[x];
+            if ((is & 11) != (8u | p) || (framed && !(win[x] & 16))) continue;
+            if (plain) out[x] = obj[x]; else { under[x] = top[x]; top[x] = obj[x] | 4 << 16 | (is & 4) << 24; }
+        }
+    }
+    if (plain) return;
     for (int x = from; x < W; x++) {
-        u32 w = win[x], c[2] = {back, back}, l[2] = {5, 5};
-        int got = 0, op = w & 16 && obj_at[x] & 8 ? obj_at[x] & 3 : 9;
-        for (int j = 0; j < n && got < 2; j++) {
-            if (op <= pr[j]) { c[got] = obj[x]; l[got++] = 4; op = 9; if (got == 2) break; }
-            u32 v = layer[id[j]][x];
-            if (w >> id[j] & 1 && !(v & CLEAR)) { c[got] = v; l[got++] = id[j]; }
+        u32 r = top[x], who = r >> 16 & 7, u = under[x];
+        if (r >> 26 && second >> (u >> 16 & 7) & 1) r = mix(r, u, ea, eb);
+        else if (fx && first >> who & 1 && (!framed || win[x] & 32)) {
+            if (fx == 1) { if (second >> (u >> 16 & 7) & 1) r = mix(r, u, ea, eb); }
+            else r = mix(r, fx == 2 ? 0x7FFF : 0, 16 - ey, ey);
         }
-        if (got < 2 && op != 9) { c[got] = obj[x]; l[got] = 4; }
-        u32 r = c[0];
-        if (l[0] == 4 && obj_at[x] & 4 && second >> l[1] & 1) r = mix(c[0], c[1], ea, eb);
-        else if (fx && w & 32 && first >> l[0] & 1) {
-            if (fx == 1) { if (second >> l[1] & 1) r = mix(c[0], c[1], ea, eb); }
-            else r = mix(c[0], fx == 2 ? 0x7FFF : 0, 16 - ey, ey);
-        }
-        out[x] = r;
+        out[x] = r & 0x7FFF;
     }
 }
 static int line_hd = 1;         /* gilt fuer ein ganzes Bild */
@@ -243,7 +317,8 @@ void ppu_line(int y) {
             if (IO(b) != 256 || IO(b + 2) || IO(b + 4) || (IO(b + 6) != 256 && mode > 2) || m.ref[n - 2][0] & 255 || m.ref[n - 2][1] & 255) fine = 1;
         }
         if (S == 1) fine = objects = 0;
-        for (int n = 0; n < 4; n++) if ((shown & ~turned) >> n & 1) text_line(n, y, flat[n]);
+        for (int n = 0; n < 4; n++) { blank[n] = 0; if ((shown & ~turned) >> n & 1) text_line(n, y, flat[n]); }
+        if (pack_on) memset(blank, 0, sizeof blank);        /* das Paket malt noch hinein */
         job.y = y; job.S = S; job.s = fine ? S : 1; job.W = W; job.shown = shown; job.turned = turned; job.out = out; job.next = 0;
         if (fine && !pack_on && S > 2) everybody(sub_lines); else sub_lines();
         screen_fine[y] = fine || (objects && turn_from < turn_to);
