@@ -18,5 +18,6 @@ The cartridges are listed on the left. Add new ones with “Hinzufügen …” o
 | Modul zerlegen | images, songs, samples, recordings, assembly and pseudo-C, with preview and playback |
 
 - Each game gets a folder in `~/gbadecomp/`; change this on the first page, or for all with `--root`. “Entfernen” only removes the list entry.
+- “Übersetzen” (translate) translates everything learned so far without a new run, for example after cancelling. After learning this happens by itself.
 - The log at the bottom shows the commands. “Abbrechen” (cancel) also stops the game and the compiler.
 - **While learning, close the game window instead of pressing “Abbrechen”**, otherwise the run is lost.

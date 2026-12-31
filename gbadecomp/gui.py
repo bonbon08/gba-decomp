@@ -57,10 +57,11 @@ class Game:
     module: Path | None = None
     folder: Path = Path()
     profile: Path | None = None
+    name: str = ""                                                      # rom.Rom.name: ohne "(Europe)", bei ZIP der Name darin
 
     @property
     def exe(self) -> Path:
-        return self.folder / port.safe(self.module.stem)                # wie in port.port
+        return self.folder / port.safe(self.name or self.module.stem)   # wie in port.port
 
     @property
     def pack_dir(self) -> Path:
@@ -77,6 +78,22 @@ class Game:
     @property
     def runs(self) -> int:
         return len(list((self.folder / "learn").glob("*.txt")))
+
+    @property
+    def useful_runs(self) -> int:
+        return sum(p.stat().st_size > 0 for p in (self.folder / "learn").glob("*.txt"))
+
+    @property
+    def translated(self) -> str:
+        """"" = nur Interpreter, "alt" = es gibt Gelerntes, das noch nicht uebersetzt ist, "ja" = auf dem neuesten Stand"""
+        code = [p.stat().st_mtime for p in (self.folder / "src").glob("code*.c")]
+        if not code or not self.exe.is_file():
+            return ""
+        learned = [p.stat().st_mtime for p in (self.folder / "learn").glob("*.txt") if p.stat().st_size]
+        return "ja" if self.exe.stat().st_mtime >= max(code + learned) else "alt"
+
+    def translate(self) -> list[str]:
+        return gbadecomp("port", self.module, "-o", self.folder, "--translate")
 
     def learn_playing(self) -> list[str]:
         return gbadecomp("port", self.module, "-o", self.folder, "--play")
@@ -253,7 +270,9 @@ class Window(QMainWindow):
             self.restoreGeometry(geometry)
         self.timer = QTimer(self, interval=1000)
         self.timer.timeout.connect(self._tick)
-        self.add_modules([Path(p) for p in self.settings.value("modules") or [] if Path(p).is_file()])
+        saved = self.settings.value("modules") or []
+        saved = [saved] if isinstance(saved, str) else saved            # QSettings liest eine Liste mit einem Eintrag als Text
+        self.add_modules([Path(p) for p in saved if Path(p).is_file()])
 
     # Aufbau
     def _module_panel(self) -> QWidget:
@@ -281,10 +300,12 @@ class Window(QMainWindow):
         self.learn_state = hint()
         self.learn_button = button("Spielen und lernen", self.learn_playing, "Öffnet das Spiel im Fenster. Danach wird der gelaufene Code übersetzt.")
         self.alone_button = button("Ohne Fenster lernen", self.learn_alone, "Lässt das Spiel mit zufälligen Tasten laufen.")
+        self.translate_button = button("Übersetzen", self.translate, "Übersetzt das Spiel sofort mit allem, was schon gelernt wurde, ohne es zu starten.")
         self.seconds = QSpinBox(minimum=10, maximum=3600, value=60, suffix=" s Spielzeit")
         self.seconds.setAccessibleName("Dauer ohne Fenster")
-        lay.addWidget(group("1. Lernen und übersetzen", hint("Spiele möglichst viel vom Spiel und schließe dann sein Fenster. Jeder weitere Lauf ergänzt das Gelernte."),
-                            row(self.learn_button, self.alone_button, self.seconds), self.learn_state))
+        lay.addWidget(group("1. Lernen und übersetzen", hint("Spiele möglichst viel vom Spiel und schließe dann sein Fenster. Danach wird von selbst übersetzt; jeder weitere Lauf ergänzt das Gelernte. "
+                            "„Übersetzen“ geht auch ohne Lernen, etwa nach einem abgebrochenen Lauf."),
+                            row(self.learn_button, self.alone_button, self.seconds), row(self.translate_button), self.learn_state))
 
         self.hd = QComboBox()
         for n in range(1, 9):
@@ -443,11 +464,12 @@ class Window(QMainWindow):
     def module_changed(self) -> None:
         p = self.current()
         if p != self.game.module:
-            self.game.module, self.game.profile, self.problem = p, None, ""
+            self.game.module, self.game.profile, self.game.name, self.problem = p, None, "", ""
             self.content.clear()
             try:
                 if p:
-                    self.game.profile = port.profile_for(rom.load(p).data)
+                    r = rom.load(p)
+                    self.game.name, self.game.profile = r.name, port.profile_for(r.data)
                     for line in describe(p):
                         QTreeWidgetItem(self.content, list(line))
             except (rom.RomError, OSError, ValueError) as e:
@@ -501,7 +523,10 @@ class Window(QMainWindow):
         for w in (self.add_button, self.remove_button, self.list, self.folder_edit, self.folder_button):
             w.setEnabled(idle)
         n = g.runs if ready else 0
-        self.learn_state.setText(f"Bisherige Läufe: {n}. " + ("Übersetztes Programm vorhanden." if built else "Noch nicht übersetzt."))
+        state = g.translated if built else ""
+        self.learn_state.setText(f"Bisherige Läufe: {n}" + (f", davon {g.useful_runs} mit neuem Code" if n else "") + ". " + {
+            "ja": "<b>Übersetzt</b>, alles Gelernte ist enthalten.", "alt": "<b>Neues gelernt, aber noch nicht übersetzt.</b>", "": "<b>Noch nicht übersetzt.</b>"}[state])
+        self.translate_button.setEnabled(idle and ready)
         self.learn_button.setEnabled(idle and ready)
         self.alone_button.setEnabled(idle and ready)
         self.seconds.setEnabled(idle and ready)
@@ -548,6 +573,9 @@ class Window(QMainWindow):
     # Aktionen
     def learn_playing(self) -> None:
         self.run([self.game.learn_playing()], "Lerne und übersetze (Spielfenster schließen, wenn du fertig bist)")
+
+    def translate(self) -> None:
+        self.run([self.game.translate()], "Übersetze")
 
     def learn_alone(self) -> None:
         self.run([self.game.learn_alone(self.seconds.value())], "Lerne und übersetze")

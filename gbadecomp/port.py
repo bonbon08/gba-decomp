@@ -196,15 +196,20 @@ def build(exe: Path, tr: recomp.Translator | None = None, embed: tuple[dict[str,
     tmp.replace(exe)
 
 
-def port(rom: Rom, out: Path, inputs: list[Path], frames: int, play: bool, args: list[str] = [], seeds: int = 3, log=print) -> Path:
-    """Messlaeufe, danach Uebersetzung. Weitere Aufrufe ergaenzen das Gelernte."""
+def port(rom: Rom, out: Path, inputs: list[Path], frames: int, play: bool, args: list[str] = [], seeds: int = 3, log=print, measure: bool = True) -> Path:
+    """Messlaeufe, danach Uebersetzung. Weitere Aufrufe ergaenzen das Gelernte. measure=False: nur uebersetzen, was schon bekannt ist"""
     learn = out / "learn"
     learn.mkdir(parents=True, exist_ok=True)
     game = out / f"{safe(rom.name)}.gba"
     if not game.exists() or game.read_bytes() != rom.data:
         game.write_bytes(rom.data)
     exe = out / safe(rom.name)
+    if not measure:
+        build(exe, translate(rom, learn, log))
+        log("Uebersetzung fertig")
+        return exe
     n = len(list(learn.glob("*.txt")))
+    known = learned_entries(learn)
     build(exe, translate(rom, learn, log) if n else None)
     runs = [["--frames", str(frames), "--input", str(i.resolve())] for i in inputs]
     if play:
@@ -224,7 +229,10 @@ def port(rom: Rom, out: Path, inputs: list[Path], frames: int, play: bool, args:
             log(text.strip())
             if code not in (0, 3):
                 raise PortError(f"Messlauf mit Rueckgabewert {code} beendet")
+    new = len(learned_entries(learn) - known)
+    log(f"{new} neue Einspruenge gelernt" if new else "Nichts Neues gelernt: Alles, was lief, war schon uebersetzt")
     build(exe, translate(rom, learn, log))
+    log("Uebersetzung fertig")
     return exe
 
 

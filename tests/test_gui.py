@@ -1,5 +1,8 @@
 import os
+import subprocess
+import sys
 import time
+import zipfile
 
 import pytest
 
@@ -61,6 +64,16 @@ def test_list_keeps_modules(window, tmp_path):
     again.deleteLater()
 
 
+def test_single_module_survives_restart(window, tmp_path):
+    p = module(tmp_path, busy())
+    window.add_modules([p])
+    window.settings.sync()
+    text = "import sys; from PySide6.QtCore import QSettings; from PySide6.QtWidgets import QApplication; from gbadecomp import gui; " \
+           "a = QApplication([]); print(gui.Window(QSettings(sys.argv[1], QSettings.Format.IniFormat)).modules())"
+    r = subprocess.run([sys.executable, "-c", text, window.settings.fileName()], capture_output=True, text=True, timeout=60)
+    assert str(p) in r.stdout, r.stderr
+
+
 def test_job_log_and_result(window, tmp_path):
     window.add_modules([module(tmp_path, busy())])
     window.analyse("disasm")
@@ -75,8 +88,29 @@ def test_job_log_and_result(window, tmp_path):
     assert window.game.play(gui.Options(hd=2))[-2:] == ["--hd", "2"]
 
 
+@pytest.mark.parametrize("name", ["p.gba", "Mario & Luigi - Saga (Europe) (En,Fr,De).gba", "Aussen (USA).zip"])
+def test_translate_without_learning(window, tmp_path, name):
+    p = module(tmp_path, busy(), "Innen (Europe).gba" if name.endswith(".zip") else name)
+    if name.endswith(".zip"):                                        # das Programm heisst nach dem Modul im Archiv
+        with zipfile.ZipFile(tmp_path / name, "w") as z:
+            z.write(p, p.name)
+        p = tmp_path / name
+    window.add_modules([p])
+    assert "Noch nicht übersetzt" in window.learn_state.text() and window.translate_button.isEnabled()
+    window.translate()
+    assert not window.translate_button.isEnabled()
+    wait(window)
+    assert "<b>Übersetzt</b>" in window.learn_state.text() and window.play_button.isEnabled(), window.log.toPlainText()
+    assert window.game.runs == 0 and "Uebersetzung fertig" in window.log.toPlainText()
+    learn = window.game.folder / "learn" / "000.txt"                 # Lauf, nach dem abgebrochen wurde
+    learn.write_text("08000000 0\n")
+    later = window.game.exe.stat().st_mtime + 5
+    os.utime(learn, (later, later))
+    window.refresh()
+    assert "noch nicht übersetzt" in window.learn_state.text()
+
+
 def test_cancel_and_failure(window):
-    import sys
     window.run([[sys.executable, "-c", "import time; print('los', flush=True); time.sleep(60)"]], "Warten")
     end = time.monotonic() + 20
     while "los" not in window.log.toPlainText() and time.monotonic() < end:

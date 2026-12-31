@@ -18,6 +18,7 @@ Links stehen die Module. Neue Spiele kommen über „Hinzufügen …“ oder per
 | Modul zerlegen | Bilder, Lieder, Samples, Mitschnitt, Assembler und Pseudo-C, mit Vorschau und Abspielen |
 
 - Jedes Spiel bekommt einen Ordner unter `~/gbadecomp/`, änderbar auf der ersten Seite oder für alle mit `--root`. „Entfernen“ löscht nur den Listeneintrag.
+- „Übersetzen“ übersetzt ohne neuen Lauf alles bisher Gelernte, etwa nach einem Abbruch. Nach dem Lernen geschieht das von selbst.
 - Unten steht das Protokoll mit den ausgeführten Befehlen. „Abbrechen“ beendet auch Spiel und Compiler.
 - **Beim Lernen das Spielfenster schließen, nicht „Abbrechen“ drücken**, sonst geht der Lauf verloren.
 - Nur auf der Kommandozeile: `mod`, Eingabeskripte und eigene Profile.

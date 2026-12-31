@@ -13,6 +13,7 @@ Code im Modul ist unveränderlich und gilt immer. Code im Arbeitsspeicher wird v
 gbadecomp port spiel.gba --play                       # selbst spielen
 gbadecomp port spiel.gba --input demo.txt             # Eingabeskript, auch mehrfach
 gbadecomp port spiel.gba --frames 20000               # Zufallsspieler, länger
+gbadecomp port spiel.gba --translate                  # nicht spielen, nur Bekanntes übersetzen
 ```
 
 Weitere Läufe mit demselben Ordner ergänzen das Gelernte. Große Module ergeben über eine Million Befehle; das Bauen dauert dann einige Minuten.

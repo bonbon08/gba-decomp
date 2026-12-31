@@ -98,7 +98,7 @@ def cmd_record(a) -> None:
 def cmd_port(a) -> None:
     r = rom.load(a.modul)
     out = a.o or Path("out/port") / port.safe(r.name)
-    exe = port.port(r, out, a.input, a.frames, a.play)
+    exe = port.port(r, out, a.input, a.frames, a.play, measure=not a.translate)
     print(f"Programm: {exe} {out / (exe.name + '.gba')}\nC-Quelltext: {out / 'src'}")
 
 
@@ -203,7 +203,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--root", type=Path, help="Projektordner")
     p = add("port", cmd_port, "Spiel messen und nach C uebersetzen")
     p.add_argument("-o", type=Path)
-    p.add_argument("--play", action="store_true", help="selbst spielen, dabei wird gelernt")
+    how = p.add_mutually_exclusive_group()
+    how.add_argument("--play", action="store_true", help="selbst spielen, dabei wird gelernt")
+    how.add_argument("--translate", action="store_true", help="nicht spielen, nur uebersetzen, was schon bekannt ist")
     p.add_argument("--input", type=Path, action="append", default=[], help="Eingabeskript; ohne --play und --input spielt der Zufall")
     p.add_argument("--frames", type=int, default=5000)
     p = add("bundle", cmd_bundle, "alles in eine Programmdatei packen")
