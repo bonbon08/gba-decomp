@@ -209,10 +209,14 @@ int window_main(const char *title) {
     SDL_SetHint(SDL_HINT_APP_NAME, "gbadecomp");
 #endif
     link_idle = hang_up;
+#ifdef __SWITCH__
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     if (SDL_InitSubSystem(SDL_INIT_AUDIO)) fprintf(stderr, "Ton: %s\n", SDL_GetError());
     if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER)) fprintf(stderr, "Controller: %s\n", SDL_GetError());
     settings_load();
+    pads_start();
     saved_view();
     if (ui_script && !(ui_file = fopen(ui_script, "r"))) { perror(ui_script); return 1; }
     int hurry = ui_file != 0;                  /* beim Pruefen nicht auf die Uhr warten */

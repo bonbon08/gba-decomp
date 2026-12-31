@@ -45,6 +45,7 @@ void pad_default(PadMap *m);
 void bind_name(const Bind *b, const Pad *p, char *out, int max);
 void bind_set(Bind table[A_N][2], int action, int slot, Bind b);
 
+void pads_start(void);
 void pads_event(const SDL_Event *e);          /* An- und Abstecken */
 Pad *pad_current(void);                       /* Controller, dessen Belegung bearbeitet wird */
 int pad_capture(Pad *p, Bind *out);           /* gerade betaetigter Knopf */

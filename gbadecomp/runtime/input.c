@@ -191,6 +191,13 @@ static void pad_rest(Pad *p) {
     SDL_JoystickUpdate();
     for (int i = 0; i < 16; i++) p->rest[i] = p->gc ? (i < SDL_CONTROLLER_AXIS_MAX ? SDL_GameControllerGetAxis(p->gc, i) : 0) : i < SDL_JoystickNumAxes(p->j) ? SDL_JoystickGetAxis(p->j, i) : 0;
 }
+/* SDL meldet auf der Switch keinen Controller als angesteckt: alle acht Plaetze stehen von Anfang an bereit und werden hier geoeffnet */
+void pads_start(void) {
+#ifdef __SWITCH__
+    for (int i = 0; i < SDL_NumJoysticks(); i++) { SDL_Event e = {0}; e.type = SDL_JOYDEVICEADDED; e.jdevice.which = i; pads_event(&e); }
+    fprintf(stderr, "Controller: %d Plaetze\n", n_pads);
+#endif
+}
 void pads_event(const SDL_Event *e) {
     if (e->type == SDL_JOYDEVICEADDED && n_pads < PADS) {
         Pad p = {0};
@@ -246,8 +253,13 @@ int pad_nav(void) {
         PadMap d = {.raw = !pads[k].gc};
         pad_default(&d);
         for (int i = 0; i < 4; i++) if (bound(&pads[k], d.b[i][0]) || bound(&pads[k], d.b[i][1])) v |= 1 << i;
-        if (bound(&pads[k], (Bind){B_BUTTON, 0})) v |= 16;
-        if (bound(&pads[k], (Bind){B_BUTTON, 1})) v |= 32;
+#ifdef __SWITCH__
+        enum { YES = SDL_CONTROLLER_BUTTON_B, NO = SDL_CONTROLLER_BUTTON_A };       /* nach Aufschrift, siehe pad_default */
+#else
+        enum { YES = SDL_CONTROLLER_BUTTON_A, NO = SDL_CONTROLLER_BUTTON_B };
+#endif
+        if (bound(&pads[k], (Bind){B_BUTTON, YES})) v |= 16;
+        if (bound(&pads[k], (Bind){B_BUTTON, NO})) v |= 32;
         if (bound(&pads[k], d.b[A_MENU][0]) || bound(&pads[k], d.b[A_MENU][1])) v |= 64;
         if (v) last_pad = k;
     }
