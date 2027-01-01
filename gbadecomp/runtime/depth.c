@@ -319,7 +319,7 @@ static float how_fine(void) {
     static int level, n, trying, patience = 60;
     u64 now = SDL_GetPerformanceCounter(), f = SDL_GetPerformanceFrequency(), gap = now - last;
     last = now;
-    if (input_warp || ui_script || gap > f / 8) { n = 0; span = 0; return part[level]; }
+    if (input_warp || ui_script || gap > f / 3) { n = 0; span = 0; return part[level]; }
     if (n++ >= 0) span += gap;
     if (n < 24) return part[level];
     double ms = span * 1000.0 / f / n;

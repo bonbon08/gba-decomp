@@ -508,7 +508,13 @@ int window_main(const char *title) {
 #ifdef HANDHELD
         gpu_flush(r);
 #endif
+#ifndef HANDHELD
+        perf_lap(PERF_OUTPUT);
         SDL_RenderPresent(r);
+        perf_lap(PERF_SHOW);
+#else
+        SDL_RenderPresent(r);
+#endif
         drawn = now;
         }
         perf_lap(PERF_OUTPUT);

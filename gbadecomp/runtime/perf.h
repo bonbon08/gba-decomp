@@ -2,7 +2,7 @@
 #ifndef PERF_H
 #define PERF_H
 #include "ui.h"
-enum { PERF_GAME, PERF_PICTURE, PERF_OUTPUT, PERF_WAIT, PERF_N };
+enum { PERF_GAME, PERF_PICTURE, PERF_OUTPUT, PERF_SHOW, PERF_WAIT, PERF_N };
 extern int perf;                             /* gueltige Stufe, --fps */
 void perf_lap(int what);
 u64 perf_now(void);
