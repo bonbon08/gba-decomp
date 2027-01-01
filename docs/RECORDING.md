@@ -17,6 +17,11 @@ Beides ist ab Werk aus. Eingeschaltet wird es in den Einstellungen (F12), in der
 | längstes | der langsamste Durchlauf seit der letzten Anzeige; verrät Ruckler |
 | Interpreter | Befehle je Bild, die nicht übersetzt waren. Eine hohe Zahl heißt: noch einmal lernen lohnt sich |
 
+## VSync
+
+„VSync“ unter „Bild“ ist an: Gezeigt wird nur zum Bildwechsel, das Bild zerreißt nicht. Auf einem 60-Hz-Bildschirm läuft das Spiel genau im Takt des Bildschirms, jedes Bild steht gleich lang.
+Der Ton wird dafür unhörbar gedehnt oder gestaucht, damit er nie leerläuft. Auf dem RG350M und der Switch ist VSync immer an.
+
 ## Bewegungen aufzeichnen
 
 „Bewegungen aufzeichnen“ unter „Spiel“, oder `--rec`. Solange die Option an ist, bekommt jedes Spiel eine eigene Datei. Sie enthält kein Video, sondern den Zustand am Anfang und danach nur die Änderungen von Tasten, Joystick und Maus.

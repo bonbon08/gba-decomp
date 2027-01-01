@@ -106,7 +106,7 @@ void ui_banner(SDL_Renderer *r, const char *s) {
 }
 
 /* -- Inhalt ------------------------------------------------------------ */
-enum { M_RESUME, M_H1, M_FULL, M_ASPECT, M_INTEGER, M_HD, M_SMOOTH, M_BLEND, M_LCD, M_RASTER, M_PERF, M_H2, M_VOLUME, M_AUDIO, M_TONE,
+enum { M_RESUME, M_H1, M_FULL, M_VSYNC, M_ASPECT, M_INTEGER, M_HD, M_SMOOTH, M_BLEND, M_LCD, M_RASTER, M_PERF, M_H2, M_VOLUME, M_AUDIO, M_TONE,
        M_H3, M_SOURCE, M_WHO, M_KEYS, M_KEYS2, M_PAD, M_AUTO, M_AUTOKEYS, M_H4, M_SLOT, M_SAVE, M_LOAD, M_LINK, M_RESTART, M_REC, M_START, M_LEARN, M_TITLE, M_QUIT, M_N };
 enum { S_CONTINUE, S_PLAY, S_LOAD, S_SAVES, S_REC, S_MODS, S_NET, S_SETUP, S_QUIT, S_N };
 #define GAMES 4
@@ -127,7 +127,7 @@ static NetGame games[GAMES];
 static int n_games, typing, can_continue, from = -1;
 const int turn_times[5] = {0, 15, 30, 60, 120};
 int menu_from(void) { return from; }
-static const char *label[M_N] = {"Weiterspielen", "Bild", "Vollbild", "Seitenverhältnis", "Nur ganze Vielfache", "Auflösung", "Kanten glätten", "Farbverläufe glätten", "Blasse LCD-Farben", "Bildpunktraster",
+static const char *label[M_N] = {"Weiterspielen", "Bild", "Vollbild", "VSync", "Seitenverhältnis", "Nur ganze Vielfache", "Auflösung", "Kanten glätten", "Farbverläufe glätten", "Blasse LCD-Farben", "Bildpunktraster",
     "Leistungsanzeige", "Ton", "Lautstärke", "Ausgabegerät", "Testton abspielen", "Steuerung", "Eingabe", "Geräte ein und aus", "Tastatur belegen", "Zweite Tastaturbelegung", "Controller belegen", "Dauerfeuer", "Dauerfeuer-Tasten",
     "Spiel", "Speicherplatz", "Stand speichern", "Stand laden", "Linkkabel", "Neu starten", "Bewegungen aufzeichnen", "Startmenü beim Start", "Weiterlernen", "Zum Startmenü", "Beenden"};
 static int playing(void) { return net_state == NET_PLAYING; }
@@ -145,10 +145,10 @@ static int hidden(int i) {
     if (i == M_LEARN) return 1;
 #endif
 #ifdef __SWITCH__
-    if (i == M_FULL) return 1;
+    if (i == M_FULL || i == M_VSYNC) return 1;
 #endif
 #ifdef HANDHELD
-    if (i == M_FULL || i == M_AUDIO || i == M_KEYS2 || i == M_HD || (i == M_SMOOTH && !gpu_on) || i == M_BLEND || i == M_RASTER) return 1;       /* siehe saved_view */
+    if (i == M_FULL || i == M_VSYNC || i == M_AUDIO || i == M_KEYS2 || i == M_HD || (i == M_SMOOTH && !gpu_on) || i == M_BLEND || i == M_RASTER) return 1;       /* siehe saved_view */
 #endif
     if (i == M_AUTOKEYS && !set.autofire) return 1;
     if (link_state && (i == M_SAVE || i == M_LOAD || i == M_SLOT)) return 1;                 /* die anderen koennen nicht mit zurueck */
@@ -200,6 +200,7 @@ static void value(int i, char *o, int n) {
     case M_PERF: snprintf(o, n, "%s", perf_names[perf]); break;
     case M_REC: if (rec_on()) { char t[20]; rec_clock(rec_now(), t, sizeof t); snprintf(o, n, "An, läuft: %s", t); } else snprintf(o, n, "%s", rec_auto ? yes : no); break;
     case M_START: snprintf(o, n, "%s", set.start ? yes : no); break;
+    case M_VSYNC: snprintf(o, n, "%s", set.vsync ? yes : no); break;
     case M_FULL: snprintf(o, n, "%s", set.fullscreen ? yes : no); break;
     case M_ASPECT: snprintf(o, n, "%s", aspect[set.aspect]); break;
     case M_INTEGER: snprintf(o, n, "%s", set.integer ? yes : no); break;
@@ -283,6 +284,7 @@ static int change(int i, int d) {
         menu_note("Gilt ab dem nächsten Start.");
 #endif
         return DO_NOTHING;
+    case M_VSYNC: set.vsync ^= 1; break;
     case M_FULL: set.fullscreen ^= 1; return DO_WINDOW;
     case M_ASPECT: set.aspect = (set.aspect + d + ASPECT_N) % ASPECT_N; return DO_NOTHING;
     case M_INTEGER: set.integer ^= 1; return DO_NOTHING;

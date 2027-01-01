@@ -30,7 +30,7 @@ void perf_lap(int what) {
 void perf_loop(u32 frame, int shown, u64 interpreted) {
     if (!perf) { begun = 0; lines = 0; return; }
     u64 t = SDL_GetPerformanceCounter(), f = SDL_GetPerformanceFrequency();
-    if (!begun) { begun = t; was_frame = frame; was_interpreted = interpreted; frames = drawn = 0; busy = worst = 0; for (int i = 0; i < PERF_N; i++) spent[i] = 0; }
+    if (!begun) { begun = t; was_frame = frame; was_interpreted = interpreted; frames = drawn = 0; busy = worst = 0; for (int i = 0; i < PERF_N; i++) spent[i] = 0; return; }
     u32 moved = frame - was_frame;           /* nach Neustart oder geladenem Stand springt die Bildnummer */
     was_frame = frame;
     if (moved < 1000) frames += moved;
@@ -44,7 +44,8 @@ void perf_loop(u32 frame, int shown, u64 interpreted) {
     snprintf(line[1], sizeof *line, "Spiel %.1f · Bild %.1f · Ausgabe %.1f ms", spent[PERF_GAME] * ms / one, spent[PERF_PICTURE] * ms / pic, spent[PERF_OUTPUT] * ms / pic);
     snprintf(line[2], sizeof *line, "Last %.0f %% · längstes %.1f ms · Interpreter %.0f/Bild", all / (t - begun) * 100, worst * ms, (interpreted - was_interpreted) / one);
     lines = 3;
-    begun = 0;
+    begun = t; frames = drawn = 0; worst = 0; was_interpreted = interpreted;      /* ohne Luecke weiterzaehlen */
+    for (int i = 0; i < PERF_N; i++) spent[i] = 0;
     if (getenv("PERF_LOG")) fprintf(stderr, "%s · %s · %s\n", line[0], line[1], line[2]);     /* zum Messen auf dem Geraet */
 }
 void perf_draw(SDL_Renderer *r, const char *more) {

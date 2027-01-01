@@ -21,45 +21,10 @@ extern const char *demo_state, *demo_input, *ui_script;
 extern int start_menu, keep_learning, window_scripted;
 extern char **self_args;
 
-static SDL_AudioDeviceID dev;
-static void audio_open(void) {
-    SDL_AudioSpec want = {.freq = RATE, .format = AUDIO_S16SYS, .channels = 2, .samples = 512};
-#ifdef HANDHELD
-    want.samples = 1024;                      /* bei 512 reisst der Ton ab, wenn der eine Kern voll zu tun hat */
-    want.callback = old_callback();
-#endif
-    if (dev) SDL_CloseAudioDevice(dev);
-    dev = SDL_OpenAudioDevice(*set.audio ? set.audio : 0, 0, &want, 0, 0);
-    if (!dev && *set.audio) {                 /* gespeichertes Geraet nicht da: Standardgeraet nehmen */
-        fprintf(stderr, "Ton: %s nicht verfuegbar, nehme das Standardgeraet\n", set.audio);
-        dev = SDL_OpenAudioDevice(0, 0, &want, 0, 0);
-    }
-    audio_ok = dev != 0;
-    if (!dev) fprintf(stderr, "Ton: %s\n", SDL_GetError()); else SDL_PauseAudioDevice(dev, 0);
-}
-static void audio_frame(int mute) {
-    static i16 buf[4096 * 2];
-    int n = audio_take(buf, 4096);
-    if (!dev || mute) return;
-    int queued = SDL_GetQueuedAudioSize(dev) / 4;
-    if (queued > RATE / 6) return;            /* Rueckstand begrenzen, sonst hinkt der Ton nach */
-    if (!queued) { static const i16 gap[RATE / 20 * 2]; SDL_QueueAudio(dev, gap, sizeof gap); }
-    int gain = set.volume * set.volume * 256 / 10000 / (starting ? 3 : 1);
-    for (int i = 0; i < n * 2; i++) buf[i] = buf[i] * gain >> 8;
-    SDL_QueueAudio(dev, buf, n * 4);
-}
-static void audio_tone(void) {
-    if (!dev) return;
-    static i16 t[RATE / 3][2];
-    int n = RATE / 3;
-    for (int i = 0; i < n; i++) {
-        float fade = i < 500 ? i / 500.0f : i > n - 2000 ? (n - i) / 2000.0f : 1;
-        t[i][0] = t[i][1] = sinf(i * 6.2831853f * 440 / RATE) * 9000 * fade * set.volume * set.volume / 10000;
-    }
-    SDL_ClearQueuedAudio(dev);
-    SDL_QueueAudio(dev, t, sizeof t);
-}
-static void audio_drop(void) { static i16 skip[4096 * 2]; while (audio_take(skip, 4096)) {} }
+#define PACE_RATE RATE
+#define PACE_CH 2
+#define PACE_TAKE 4096
+#include "pace.h"
 
 static SDL_FRect picture(SDL_Renderer *r) {
     static const float ratio[ASPECT_N] = {1.5f, 4 / 3.0f, 16 / 9.0f, 0};
@@ -114,7 +79,7 @@ static int state_action(int save, int slot) {
     else if (ok) snprintf(s, sizeof s, "Platz %d %s", slot, save ? "gespeichert" : "geladen");
     else snprintf(s, sizeof s, save ? "Platz %d: Speichern ging nicht" : state_exists(slot) ? "Platz %d passt nicht zu dieser Version" : "Platz %d ist leer", slot);
     tell(s, 100);
-    if (!save && ok && dev) SDL_ClearQueuedAudio(dev);
+    if (!save && ok) audio_stop();
     return ok;
 }
 
@@ -165,7 +130,7 @@ static const char *rec_line(void) {
 }
 
 static int hang_up(void) { SDL_PumpEvents(); return SDL_HasEvent(SDL_QUIT); }          /* waehrend auf den anderen GBA gewartet wird */
-static void begin_game(void) { save_mine(1); machine_reset(); profile_reset(); script_keys = 0; if (dev) SDL_ClearQueuedAudio(dev); }
+static void begin_game(void) { save_mine(1); machine_reset(); profile_reset(); script_keys = 0; audio_stop(); }
 
 /* --- Vor dem Spiel: einbauen, was der Interpreter beim letzten Mal ausfuehren musste. 0: Fenster geschlossen --- */
 static int learn_screen(SDL_Renderer *r) {
@@ -320,9 +285,9 @@ int window_main(const char *title) {
 #ifdef HANDHELD                                /* das Geraet gibt "opengles" vor, Shader kann erst opengles2 */
     SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "opengles2", SDL_HINT_OVERRIDE);
 #endif
-    SDL_Renderer *r = w ? SDL_CreateRenderer(w, -1, 0) : 0;
+    SDL_Renderer *r = w ? SDL_CreateRenderer(w, -1, set.vsync && !ui_script ? SDL_RENDERER_PRESENTVSYNC : 0) : 0;
 #ifdef HANDHELD
-    if (w && !r) { SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "", SDL_HINT_OVERRIDE); r = SDL_CreateRenderer(w, -1, 0); }
+    if (w && !r) { SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "", SDL_HINT_OVERRIDE); r = SDL_CreateRenderer(w, -1, set.vsync && !ui_script ? SDL_RENDERER_PRESENTVSYNC : 0); }
 #endif
     if (!r) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     SDL_RendererInfo about;
@@ -349,7 +314,7 @@ int window_main(const char *title) {
     audio_open();
     SDL_Texture *t = 0;
     int tw = 0, th = 0, t_hd = 0, shown = 0, was = net_state, late = 0;
-    u64 freq = SDL_GetPerformanceFrequency(), due = SDL_GetPerformanceCounter(), drawn = 0;
+    u64 freq = SDL_GetPerformanceFrequency(), drawn = 0;
     unsaved = 1;
     if (start_menu && set.start && !replay) { if (demo_input) script_load(demo_input); menu_start(); demo_begin(); }
     else unsaved = !window_scripted;
@@ -365,7 +330,7 @@ int window_main(const char *title) {
             if (net_state == NET_PLAYING) net_start((NetRules){.turns = turn_times[set.turns]}, 0); else { begin_game(); rec_mark(); } \
             break; \
         case DO_PLAY: input_release(); unsaved = 1; played = 0; menu_open = starting = shown = 0; begin_game(); break; \
-        case DO_TITLE: input_release(); link_leave(); keep_state(); rec_stop(); play_stop(); net_leave(); was = NET_OFF; menu_start(); demo_begin(); if (dev) SDL_ClearQueuedAudio(dev); break; \
+        case DO_TITLE: input_release(); link_leave(); keep_state(); rec_stop(); play_stop(); net_leave(); was = NET_OFF; menu_start(); demo_begin(); audio_stop(); break; \
         case DO_NET: { \
             int slot_ = menu_from(); \
             begin_game(); \
@@ -377,13 +342,13 @@ int window_main(const char *title) {
             if (e_) { demo_begin(); menu_note(e_); break; } \
             menu_open = starting = 0; shown = 1000; \
             tell("Wiedergabe · " MENU_KEY ": Menü", 150); \
-            if (dev) SDL_ClearQueuedAudio(dev); break; } \
+            audio_stop(); break; } \
         case DO_QUIT: run = 0; break; \
         case DO_RELOAD: run = 0; reload = 1; break; \
         case DO_AUDIO: audio_open(); audio_tone(); break; \
         case DO_TONE: audio_tone(); break; \
         case DO_WINDOW: apply_window(w); break; \
-        case DO_MENU: input_release(); menu_show(); if (dev) SDL_ClearQueuedAudio(dev); break; \
+        case DO_MENU: input_release(); menu_show(); audio_stop(); break; \
         case DO_SAVE: case DO_LOAD: case DO_CONTINUE: \
             if (net_state == NET_PLAYING) { tell("Speicherstände gehen im Netzwerkspiel nicht", 100); break; } \
             if (play_on()) { tell("Speicherstände gehen bei der Wiedergabe nicht", 100); break; } \
@@ -428,7 +393,7 @@ int window_main(const char *title) {
             net_search_end();
             menu_open = starting = shown = 0;
             input_release();
-            if (dev) SDL_ClearQueuedAudio(dev);
+            audio_stop();
             snprintf(s, sizeof s, "Netzwerkspiel: du bist Spieler %d von %d · " MENU_KEY ": Menü", net_seat + 1, net_players());
             tell(s, 250);
         }
@@ -475,8 +440,8 @@ int window_main(const char *title) {
         if (moved && !ahead_runs) learn_tick();
         u64 now = SDL_GetPerformanceCounter();
         if (fast && !ui_file) {               /* vorspulen: nur ab und zu zeichnen */
-            audio_drop();
-            due = now;
+            audio_stop(); audio_drop();
+            pace.due = now;
             if (now - drawn < freq / 30) { perf_lap(PERF_GAME); perf_loop(m.frame, 0, n_interp); continue; }
         } else if (!ahead_runs) audio_frame(menu_open && !starting && net_state != NET_PLAYING && !link_state);
         perf_lap(PERF_GAME);
@@ -536,20 +501,10 @@ int window_main(const char *title) {
         ahead_wait();
         perf_loop(m.frame, seen, n_interp);
         if (hurry) { if (net_state != NET_OFF || menu_open) SDL_Delay(1); continue; }
-        due += freq * FRAME_CYCLES / CLOCK;
-        now = SDL_GetPerformanceCounter();
+        pace_look(w, r, (double)CLOCK / FRAME_CYCLES, set.vsync);
         /* Rechner zu langsam: Bilder auslassen statt das Spiel zu bremsen, hoechstens drei hintereinander */
-        skip = now > due + freq / 50 && dropped < 3 && t && !menu_open && net_state == NET_OFF;
+        skip = pace_wait((double)CLOCK / FRAME_CYCLES, seen, net_state == NET_OFF && !link_state) > 0.02 && dropped < 3 && t && !menu_open && net_state == NET_OFF;
         dropped = skip ? dropped + 1 : 0;
-        if (now > due + freq / 5) due = now;   /* zu weit zurueck: nicht nachholen */
-#ifdef HANDHELD
-        /* Den Takt gibt der Bildwechsel (60 je Sekunde), auf den die Ausgabe ohnehin wartet. Wer nach der Uhr des GBA (59,73) wartet, verpasst ihn je
-           nach Lage um Haaresbreite und zeigt dann nur jedes zweite Bild. Laeuft das Spiel anderthalb Bilder voraus, wird einmal eins gewartet */
-        u64 frame = freq * FRAME_CYCLES / CLOCK;
-        if (seen && !menu_open && due > now && due - now < frame * 3 / 2) continue;
-        if (seen && !menu_open && due > now) { SDL_Delay(frame * 1000 / freq); continue; }
-#endif
-        while ((now = SDL_GetPerformanceCounter()) < due) SDL_Delay((due - now) * 1000 / freq > 1 ? (due - now) * 1000 / freq - 1 : 0);
     }
     keep_state();
     rec_stop(); play_stop(); film_stop();

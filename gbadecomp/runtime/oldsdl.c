@@ -49,6 +49,8 @@ int old_RenderCopyF(SDL_Renderer *r, SDL_Texture *t, const SDL_Rect *from, const
     if (HAVE(SDL_RenderCopyF)) return HAVE(SDL_RenderCopyF)(r, t, from, to);
     return SDL_RenderCopy(r, t, from, to ? &(SDL_Rect){whole(to).x, whole(to).y, whole(to).w, whole(to).h} : 0);
 }
+extern int SDLCALL SDL_RenderSetVSync(SDL_Renderer *r, int on);        /* ab 2.0.18, fehlt in aelteren Koepfen */
+int old_RenderSetVSync(SDL_Renderer *r, int on) { return HAVE(SDL_RenderSetVSync) ? HAVE(SDL_RenderSetVSync)(r, on) : -1; }
 int old_RenderFillRectF(SDL_Renderer *r, const SDL_FRect *f) {
     if (HAVE(SDL_RenderFillRectF)) return HAVE(SDL_RenderFillRectF)(r, f);
     SDL_Rect a = whole(f);

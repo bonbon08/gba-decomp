@@ -20,7 +20,7 @@ enum { SRC_ALL, SRC_KEYBOARD, SRC_PAD };
 #define PADS 8
 #define DEVICES (2 + PADS)                   /* Tastatur, zweite Tastaturbelegung, Controller */
 typedef struct {
-    int fullscreen, aspect, integer, volume, autofire, autokeys, slot, learn, start, turns;
+    int fullscreen, vsync, aspect, integer, volume, autofire, autokeys, slot, learn, start, turns;
     int scale, smooth, lcd, raster, blend, gpu;  /* gpu: Kanten glaettet der Grafikchip; -1: wie auf der Befehlszeile */
     int perf, record;                        /* Leistungsanzeige, jedes Spiel aufzeichnen; -1: wie auf der Befehlszeile */
     char address[64];                        /* zuletzt beigetretenes Netzwerkspiel */
@@ -94,6 +94,7 @@ u32 old_GetGlobalMouseState(int *x, int *y);
 SDL_JoystickID old_JoystickGetDeviceInstanceID(int i);
 int old_RenderCopyF(SDL_Renderer *r, SDL_Texture *t, const SDL_Rect *from, const SDL_FRect *to);
 int old_RenderFillRectF(SDL_Renderer *r, const SDL_FRect *f);
+int old_RenderSetVSync(SDL_Renderer *r, int on);
 #ifndef NO_OLDSDL
 #define SDL_QueueAudio old_QueueAudio
 #define SDL_GetQueuedAudioSize old_GetQueuedAudioSize
@@ -102,6 +103,7 @@ int old_RenderFillRectF(SDL_Renderer *r, const SDL_FRect *f);
 #define SDL_JoystickGetDeviceInstanceID old_JoystickGetDeviceInstanceID
 #define SDL_RenderCopyF old_RenderCopyF
 #define SDL_RenderFillRectF old_RenderFillRectF
+#define SDL_RenderSetVSync old_RenderSetVSync
 #endif
 #define MENU_KEY "X"
 #elif defined(__SWITCH__)

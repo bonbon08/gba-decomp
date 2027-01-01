@@ -17,6 +17,11 @@ Both are off by default. Turn them on in the settings (F12), in the graphical in
 | längstes | the slowest pass since the last update; shows stutter |
 | Interpreter | instructions per frame that were not translated. A high number means that learning again is worth it |
 
+## VSync
+
+"VSync" under "Bild" is on: frames are only shown when the screen refreshes, so the picture does not tear. On a 60 Hz screen the game follows the screen exactly, every frame stays for the same time.
+The sound is stretched or squeezed inaudibly so that it never runs dry. On the RG350M and the Switch VSync is always on.
+
 ## Recording movements
 
 "Bewegungen aufzeichnen" under "Spiel", or `--rec`. While the option is on, every game gets its own file. It holds no video, only the state at the start and then the changes of keys, joystick and mouse.
