@@ -4,9 +4,11 @@
 #include "gba.h"
 enum { DEPTH_N = 4, LIGHT_OFF = 0, LIGHT_SUN, LIGHT_DAY, LIGHT_LAMP, LIGHT_N, TILES = 9 };       /* Ebenen 0 bis 3, Figuren nach Rang 4 bis 7, dahinter die Grundfarbe */
 #ifdef HANDHELD
-enum { depth = 0, light = 0, depth_ready = 0 };
+enum { depth = 0, light = 0, depth_ready = 0, depth_alone = 0, depth_rows = 0 };
 #else
 #include <SDL.h>
+extern int depth_rows;                          /* so viele Bildzeilen werden gerade gerechnet */
+extern int depth_alone;                         /* nur die Ebenen rechnen, nicht auch das gewohnte Bild */
 extern int depth, light, depth_ready;           /* depth: 0 aus, sonst wie weit die Ebenen auseinanderstehen */
 /* was ppu.c je Zeile hinterlaesst. Farben mit Rot im untersten Byte, schon mit der Deckung malgenommen */
 extern u32 depth_px[TILES][SCREEN_H][SCREEN_W];

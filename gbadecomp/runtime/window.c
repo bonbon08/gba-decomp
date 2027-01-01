@@ -372,6 +372,9 @@ int window_main(const char *title) {
         SDL_Event e;
         int todo, blank = no_picture;          /* blank: das zuletzt gerechnete Bild wurde nicht gezeichnet */
         no_picture = skip;
+#ifdef __SWITCH__
+        depth_alone = depth && !menu_open;     /* im Menue laesst sich 2.5D ausschalten, dann muss das gewohnte Bild da sein */
+#endif
         video_corners = gpu_on && set.gpu;
         perf_lap(PERF_WAIT);
         ui_replay(r, loops++);
@@ -461,7 +464,7 @@ int window_main(const char *title) {
         SDL_FRect dst = picture(r);
         hd_limit = (int)(dst.h + SCREEN_H - 1) / SCREEN_H;        /* feiner als der Bildschirm zu rechnen, kostet nur Zeit; gilt ab dem naechsten Bild */
         if (hd_limit < 1 || depth) hd_limit = 1; else if (hd_limit > MAX_HD) hd_limit = MAX_HD;
-        if (!done && (moved || menu_open || !t)) { video_image(&px, &pw, &ph); video_changed(&from, &to); }
+        if (!done && (moved || menu_open || !t) && !(depth_alone && t)) { video_image(&px, &pw, &ph); video_changed(&from, &to); }
         perf_lap(PERF_PICTURE);        /* im Menue koennen sich die Bildeinstellungen aendern */
         if (!t || pw != tw || ph != th || t_hd != hd) {
             if (t) SDL_DestroyTexture(t);

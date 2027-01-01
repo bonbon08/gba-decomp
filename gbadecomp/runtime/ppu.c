@@ -405,49 +405,59 @@ static void turned_objects(void) {          /* die Spalten, in denen gedrehte Fi
 }
 #ifndef HANDHELD
 /* Dieselbe Zeile noch einmal, aber jede Ebene fuer sich (2.5D) */
+static u32 depth_tint(u32 c) { u32 r = c & 31, g = c >> 5 & 31, b = c >> 10 & 31; return 0xFF000000 | (b << 3 | b >> 2) << 16 | (g << 3 | g >> 2) << 8 | (r << 3 | r >> 2); }
 static void depth_line(int y, u32 shown, u32 turned) {
-    static u32 rgb[32768];
     static u8 seen[TILES];
-    u32 ctl = IO(0x50), first = ctl & 63, second = ctl >> 8 & 63, ea = IO(0x52) & 31, eb = IO(0x52) >> 8 & 31, ey = IO(0x54) & 31;
+    u32 ctl = IO(0x50), first = ctl & 63, second = ctl >> 8 & 63, fx = ctl >> 6 & 3, ea = IO(0x52) & 31, eb = IO(0x52) >> 8 & 31, ey = IO(0x54) & 31;
     int order[9], n = 0, windowed = (IO(0) & 0xE000) != 0;
     if (ea > 16) ea = 16;
     if (eb > 16) eb = 16;
     if (ey > 16) ey = 16;
-    if (!rgb[0]) for (u32 i = 0; i < 32768; i++) { u32 r = i & 31, g = i >> 5 & 31, b = i >> 10 & 31; rgb[i] = 0xFF000000 | (b << 3 | b >> 2) << 16 | (g << 3 | g >> 2) << 8 | (r << 3 | r >> 2); }
     if (!y) { memcpy(depth_used, seen, sizeof seen); memset(seen, 0, sizeof seen); }
-    for (int i = 0; i < 8; i++) memset(depth_px[i][y], 0, sizeof depth_px[i][y]);
     for (int i = 0; i < 4; i++) if (shown >> i & 1) {
-        if (turned >> i & 1) affine_line(i, y, 0, 1, bg[i]); else text_line(i, y, bg[i]);
+        if (turned >> i & 1) { blank[i] = 0; affine_line(i, y, 0, 1, bg[i]); } else text_line(i, y, bg[i]);
         if (y == SCREEN_H / 2) { depth_rank[i] = IO(8 + 2 * i) & 3; depth_scroll[i] = IO(0x10 + 4 * i); }
     }
     obj_line(y, 0, 1, 0, SCREEN_W);
     windows(y, 1);
     for (int p = 0; p < 4; p++) {
         if (obj_to > obj_from && obj_ranks >> p & 1) order[n++] = 4 + p;
-        for (int i = 0; i < 4; i++) if (shown >> i & 1 && (IO(8 + 2 * i) & 3) == p) order[n++] = i;
+        for (int i = 0; i < 4; i++) if (shown >> i & 1 && !blank[i] && (IO(8 + 2 * i) & 3) == p) order[n++] = i;
     }
     order[n] = 8;
-    u16 back = color(0);
-    for (int x = 0; x < SCREEN_W; x++) {
-        u32 may = windowed ? win[x] : 63, fx = may & 32 ? ctl >> 6 & 3 : 0, above = 0;
-        u32 *held = 0;                          /* oberster Punkt, der sich mit dem naechsten mischen will */
-        for (int k = 0; k <= n; k++) {
-            int i = order[k], who = i == 8 ? 5 : i < 4 ? i : 4, semi = 0;
-            u32 c;
-            if (i == 8) c = back;
-            else if (!(may >> who & 1)) continue;
-            else if (i < 4) { c = bg[i][x]; if (c & CLEAR) continue; }
-            else { if (x < obj_from || x >= obj_to || (obj_at[x] & 11) != (8 | (i - 4))) continue; c = obj[x]; semi = obj_at[x] & 4; }
-            if (held && second >> who & 1) {
-                u32 v = *held;
-                *held = ((v & 0xFF00FF) * ea >> 4 & 0xFF00FF) | ((v >> 8 & 255) * ea >> 4) << 8 | (255 - eb * 255 / 16) << 24;
+    u32 filled = 0;
+    for (int k = 0; k <= n; k++) {              /* jede Ebene am Stueck, das fasst der Compiler zu breiten Befehlen zusammen */
+        int i = order[k], who = i == 8 ? 5 : i < 4 ? i : 4;
+        u32 *o = depth_px[i][y];
+        filled |= 1u << i; seen[i] = 1;
+        if (i == 8) { u32 c = depth_tint(color(0)); for (int x = 0; x < SCREEN_W; x++) o[x] = c; }
+        else if (i < 4) { const u16 *l = bg[i]; for (int x = 0; x < SCREEN_W; x++) { u32 c = l[x]; o[x] = depth_tint(c) & -(u32)!(c >> 15); } }
+        else { memset(o, 0, SCREEN_W * 4); for (int x = obj_from; x < obj_to; x++) if ((obj_at[x] & 11) == (8 | (i - 4))) o[x] = depth_tint(obj[x]); }
+        if (windowed && i < 8) for (int x = 0; x < SCREEN_W; x++) if (!(win[x] >> who & 1)) o[x] = 0;
+        if (fx > 1 && ey && first >> who & 1) {
+            u32 to = fx == 2 ? 255 * ey : 0, by = 16 - ey;
+            for (int x = 0; x < SCREEN_W; x++) {
+                u32 c = o[x];
+                if (!(c >> 24) || (windowed && !(win[x] & 32)) || (who == 4 && obj_at[x] & 4)) continue;
+                o[x] = (c & 0xFF000000) | (((c >> 16 & 255) * by + to) >> 4) << 16 | (((c >> 8 & 255) * by + to) >> 4) << 8 | ((c & 255) * by + to) >> 4;
             }
-            held = 0;
-            if (fx > 1 && !semi && first >> who & 1) c = mix(c, fx == 2 ? 0x7FFF : 0, 16 - ey, ey);
-            u32 *o = &depth_px[i][y][x];
-            *o = rgb[c & 0x7FFF];
-            seen[i] = 1;
-            if (!above++ && i < 8 && (semi || (fx == 1 && first >> who & 1))) held = o;
+        }
+    }
+    for (int i = 0; i < 8; i++) if (!(filled >> i & 1)) memset(depth_px[i][y], 0, sizeof depth_px[i][y]);
+    /* Mischen: nur der oberste Punkt, und nur, wenn der naechste darunter mitmacht */
+    for (int k = 0; k < n; k++) {
+        int i = order[k], who = i < 4 ? i : 4, all = fx == 1 && first >> who & 1;
+        if (!all && !(who == 4 && obj_semi)) continue;
+        for (int x = who == 4 ? obj_from : 0, e = who == 4 ? obj_to : SCREEN_W; x < e; x++) {
+            u32 *o = &depth_px[i][y][x], v = *o;
+            if (!(v >> 24) || !((all && (!windowed || win[x] & 32)) || (who == 4 && obj_at[x] & 4))) continue;
+            int q = 0;
+            while (q < k && !(depth_px[order[q]][y][x] >> 24)) q++;
+            if (q < k) continue;
+            for (q = k + 1; q < n && !(depth_px[order[q]][y][x] >> 24); q++) {}
+            if (!(second >> (order[q] == 8 ? 5 : order[q] < 4 ? order[q] : 4) & 1)) continue;
+            u32 a = 255 - eb * 255 / 16;
+            *o = ((v & 0xFF00FF) * ea >> 4 & 0xFF00FF) | ((v >> 8 & 255) * ea >> 4) << 8 | (a ? a : 1) << 24;
         }
     }
 }
@@ -463,6 +473,15 @@ void ppu_line(int y) {
     static const u8 has[8] = {15, 7, 12, 4, 4, 4, 0, 0}, turns[8] = {0, 4, 12, 4, 4, 4, 0, 0};
     u32 shown = d >> 8 & 15 & has[mode], turned = shown & turns[mode];
     if (no_picture) ;
+#ifndef HANDHELD
+    else if (depth_alone && !(d & 0x80)) {                                       /* das flache Bild sieht niemand */
+        if (pal_dirty) colors_update();
+        if (oam_dirty) obj_sort(y);
+        obj_find(y);
+        later = 0;
+        depth_line(y, shown, turned);
+    }
+#endif
     else if (d & 0x80) {
 #ifndef HANDHELD
         if (depth) depth_blank(y);

@@ -1,8 +1,10 @@
 /* Leistungsanzeige, siehe perf.h. Kostet ausgeschaltet nichts als eine Abfrage */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include "perf.h"
+#include "depth.h"
 #include "record.h"
 int perf;
 const char *const perf_names[3] = {"Aus", "Bilder je Sekunde", "Ausführlich"};
@@ -41,12 +43,19 @@ void perf_loop(u32 frame, int shown, u64 interpreted) {
     double s = (double)(t - begun) / f, ms = 1000.0 / f, one = frames ? frames : 1, pic = drawn ? drawn : 1;
     double all = spent[PERF_GAME] + spent[PERF_PICTURE] + spent[PERF_OUTPUT];
     snprintf(line[0], sizeof *line, "%.1f FPS · Tempo %.0f %%", drawn / s, frames / s / rec_rate * 100);
+    if (depth && depth_rows) snprintf(line[0] + strlen(line[0]), sizeof *line - strlen(line[0]), " · 2.5D mit %d Zeilen", depth_rows);
     snprintf(line[1], sizeof *line, "Spiel %.1f · Bild %.1f · Ausgabe %.1f ms", spent[PERF_GAME] * ms / one, spent[PERF_PICTURE] * ms / pic, spent[PERF_OUTPUT] * ms / pic);
     snprintf(line[2], sizeof *line, "Last %.0f %% · längstes %.1f ms · Interpreter %.0f/Bild", all / (t - begun) * 100, worst * ms, (interpreted - was_interpreted) / one);
     lines = 3;
     begun = t; frames = drawn = 0; worst = 0; was_interpreted = interpreted;      /* ohne Luecke weiterzaehlen */
     for (int i = 0; i < PERF_N; i++) spent[i] = 0;
-    if (getenv("PERF_LOG")) fprintf(stderr, "%s · %s · %s\n", line[0], line[1], line[2]);     /* zum Messen auf dem Geraet */
+#ifdef __SWITCH__
+    static int again;
+    if (again++ % 20 == 0)                   /* alle zehn Sekunden in meldungen.txt */
+#else
+    if (getenv("PERF_LOG"))
+#endif
+        fprintf(stderr, "%s · %s · %s\n", line[0], line[1], line[2]);     /* zum Messen auf dem Geraet */
 }
 void perf_draw(SDL_Renderer *r, const char *more) {
     int w, h, n = !lines ? 0 : perf > 1 ? 3 : 1, cols = 0;

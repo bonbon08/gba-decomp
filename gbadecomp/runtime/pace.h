@@ -2,6 +2,8 @@
    Vorher festlegen: PACE_RATE (Werte je Sekunde), PACE_CH (Kanaele) */
 #ifdef HANDHELD
 enum { TAPS = 8, PACE_BLOCK = 1536 };                  /* bei 512 reisst der Ton ab, wenn der eine Kern voll zu tun hat */
+#elif defined(__SWITCH__)
+enum { TAPS = 16, PACE_BLOCK = 1024 };                 /* siehe unten; 512 sind dort kuerzer als drei Takte des Tonsystems */
 #else
 enum { TAPS = 16, PACE_BLOCK = 512 };
 #endif
@@ -9,6 +11,33 @@ enum { TAPS = 16, PACE_BLOCK = 512 };
    So viel soll vorraetig sein: was das Geraet auf einmal abholt und zwei Bilder */
 enum { PACE_OUT = 48000, PACE_FILL = PACE_BLOCK + PACE_OUT / 30, PHASES = 256 };
 static SDL_AudioDeviceID dev;
+#ifdef __SWITCH__
+/* SDL wartet dort, bis es einen Puffer im Zustand "spielt" antrifft. Verschlaeft der Tonfaden das, wartet er fuer immer und alles bleibt stumm.
+   Er hat aber den niedrigsten Vorrang und kommt nur dran, wenn das Spiel schlaeft. Aendern kann ihn nur er selbst, darum holt er den Ton hier ab */
+static u8 ring[1 << 17];
+static unsigned ring_put, ring_got;           /* laufen frei, Differenz: Fuellstand */
+static int ring_first;
+static void SDLCALL ring_play(void *arg, u8 *out, int n) {
+    (void)arg;
+    if (ring_first) { ring_first = 0; if (SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH)) fprintf(stderr, "Ton: Vorrang: %s\n", SDL_GetError()); }
+    int have = ring_put - ring_got;
+    if (have > n) have = n;
+    for (int i = 0; i < have; i++) out[i] = ring[ring_got++ % sizeof ring];
+    memset(out + have, 0, n - have);
+}
+static int ring_queue(SDL_AudioDeviceID d, const void *data, u32 n) {
+    SDL_LockAudioDevice(d);
+    if (n > sizeof ring - (ring_put - ring_got)) n = (sizeof ring - (ring_put - ring_got)) & ~3u;
+    for (u32 i = 0; i < n; i++) ring[ring_put++ % sizeof ring] = ((const u8 *)data)[i];
+    SDL_UnlockAudioDevice(d);
+    return 0;
+}
+static u32 ring_size(SDL_AudioDeviceID d) { SDL_LockAudioDevice(d); u32 n = ring_put - ring_got; SDL_UnlockAudioDevice(d); return n; }
+static void ring_clear(SDL_AudioDeviceID d) { SDL_LockAudioDevice(d); ring_got = ring_put; SDL_UnlockAudioDevice(d); }
+#define SDL_QueueAudio ring_queue
+#define SDL_GetQueuedAudioSize ring_size
+#define SDL_ClearQueuedAudio ring_clear
+#endif
 static struct { double pos, level; float step[PACE_CH]; i16 last[PACE_CH]; int dry; } tone = {.dry = 1};
 
 static float taps[PHASES][TAPS];
@@ -28,6 +57,10 @@ static void audio_open(void) {
     SDL_AudioSpec want = {.freq = PACE_OUT, .format = AUDIO_S16SYS, .channels = PACE_CH, .samples = PACE_BLOCK};
 #ifdef HANDHELD
     want.callback = old_callback();
+#endif
+#ifdef __SWITCH__
+    want.callback = ring_play;
+    ring_first = 1;
 #endif
     if (dev) SDL_CloseAudioDevice(dev);
     tone.dry = 1;
