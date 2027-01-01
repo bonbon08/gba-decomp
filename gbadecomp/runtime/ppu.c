@@ -3,6 +3,7 @@
 #include "gba.h"
 #include "pack.h"
 #include "video.h"
+#include "depth.h"
 #define IO(a) m.io[(a) >> 1]
 #define CLEAR 0x8000u
 #define MAXW (SCREEN_W * MAX_HD)
@@ -402,6 +403,58 @@ static void turned_objects(void) {          /* die Spalten, in denen gedrehte Fi
         compose(job.out + (size_t)k * job.W, turn_from * S, turn_to * S, layer, job.shown);
     }
 }
+#ifndef HANDHELD
+/* Dieselbe Zeile noch einmal, aber jede Ebene fuer sich (2.5D) */
+static void depth_line(int y, u32 shown, u32 turned) {
+    static u32 rgb[32768];
+    static u8 seen[TILES];
+    u32 ctl = IO(0x50), first = ctl & 63, second = ctl >> 8 & 63, ea = IO(0x52) & 31, eb = IO(0x52) >> 8 & 31, ey = IO(0x54) & 31;
+    int order[9], n = 0, windowed = (IO(0) & 0xE000) != 0;
+    if (ea > 16) ea = 16;
+    if (eb > 16) eb = 16;
+    if (ey > 16) ey = 16;
+    if (!rgb[0]) for (u32 i = 0; i < 32768; i++) { u32 r = i & 31, g = i >> 5 & 31, b = i >> 10 & 31; rgb[i] = 0xFF000000 | (b << 3 | b >> 2) << 16 | (g << 3 | g >> 2) << 8 | (r << 3 | r >> 2); }
+    if (!y) { memcpy(depth_used, seen, sizeof seen); memset(seen, 0, sizeof seen); }
+    for (int i = 0; i < 8; i++) memset(depth_px[i][y], 0, sizeof depth_px[i][y]);
+    for (int i = 0; i < 4; i++) if (shown >> i & 1) {
+        if (turned >> i & 1) affine_line(i, y, 0, 1, bg[i]); else text_line(i, y, bg[i]);
+        if (y == SCREEN_H / 2) { depth_rank[i] = IO(8 + 2 * i) & 3; depth_scroll[i] = IO(0x10 + 4 * i); }
+    }
+    obj_line(y, 0, 1, 0, SCREEN_W);
+    windows(y, 1);
+    for (int p = 0; p < 4; p++) {
+        if (obj_to > obj_from && obj_ranks >> p & 1) order[n++] = 4 + p;
+        for (int i = 0; i < 4; i++) if (shown >> i & 1 && (IO(8 + 2 * i) & 3) == p) order[n++] = i;
+    }
+    order[n] = 8;
+    u16 back = color(0);
+    for (int x = 0; x < SCREEN_W; x++) {
+        u32 may = windowed ? win[x] : 63, fx = may & 32 ? ctl >> 6 & 3 : 0, above = 0;
+        u32 *held = 0;                          /* oberster Punkt, der sich mit dem naechsten mischen will */
+        for (int k = 0; k <= n; k++) {
+            int i = order[k], who = i == 8 ? 5 : i < 4 ? i : 4, semi = 0;
+            u32 c;
+            if (i == 8) c = back;
+            else if (!(may >> who & 1)) continue;
+            else if (i < 4) { c = bg[i][x]; if (c & CLEAR) continue; }
+            else { if (x < obj_from || x >= obj_to || (obj_at[x] & 11) != (8 | (i - 4))) continue; c = obj[x]; semi = obj_at[x] & 4; }
+            if (held && second >> who & 1) {
+                u32 v = *held;
+                *held = ((v & 0xFF00FF) * ea >> 4 & 0xFF00FF) | ((v >> 8 & 255) * ea >> 4) << 8 | (255 - eb * 255 / 16) << 24;
+            }
+            held = 0;
+            if (fx > 1 && !semi && first >> who & 1) c = mix(c, fx == 2 ? 0x7FFF : 0, 16 - ey, ey);
+            u32 *o = &depth_px[i][y][x];
+            *o = rgb[c & 0x7FFF];
+            seen[i] = 1;
+            if (!above++ && i < 8 && (semi || (fx == 1 && first >> who & 1))) held = o;
+        }
+    }
+}
+static void depth_blank(int y) {                /* Bild abgeschaltet: weiss */
+    for (int i = 0; i < TILES; i++) memset(depth_px[i][y], i == 8 ? 255 : 0, sizeof depth_px[i][y]);
+}
+#endif
 void ppu_line(int y) {
     if (!y) line_hd = pack_scale ? pack_scale : hd < hd_limit ? hd : hd_limit;
     int S = line_hd, W = SCREEN_W * S;
@@ -410,7 +463,11 @@ void ppu_line(int y) {
     static const u8 has[8] = {15, 7, 12, 4, 4, 4, 0, 0}, turns[8] = {0, 4, 12, 4, 4, 4, 0, 0};
     u32 shown = d >> 8 & 15 & has[mode], turned = shown & turns[mode];
     if (no_picture) ;
-    else if (d & 0x80) { for (int i = 0; i < SCREEN_W; i++) out[i] = 0x7FFF; screen_fine[y] = 0; }
+    else if (d & 0x80) {
+#ifndef HANDHELD
+        if (depth) depth_blank(y);
+#endif
+        for (int i = 0; i < SCREEN_W; i++) out[i] = 0x7FFF; screen_fine[y] = 0; }
     else {
         if (pal_dirty) colors_update();
         if (oam_dirty) obj_sort(y);
@@ -433,6 +490,9 @@ void ppu_line(int y) {
             job.next = 0;
             if ((turn_to - turn_from) * S * S > 4000) everybody(turned_objects); else turned_objects();
         }
+#ifndef HANDHELD
+        if (depth) depth_line(y, shown, turned);
+#endif
     }
     for (int n = 0; n < 2; n++) if (mode && mode < 6) { m.ref[n][0] += (i16)IO(0x22 + 16 * n); m.ref[n][1] += (i16)IO(0x26 + 16 * n); }
 }

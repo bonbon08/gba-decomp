@@ -29,6 +29,22 @@ Bearbeiten. **Ohne Handarbeit sieht `--aa` meist besser aus:** Hintergründe bes
 zeigen an den Rändern feine Nähte. Figuren sind ein Bild am Stück. Jede Farbkombination ist ein eigenes Bild; Überblendungen ergeben deshalb viele.
 Farben werden wie im Gerät auf 15 Bit gerundet.
 
+## 2.5D und Licht
+
+Im Menü unter „Bild“: „2.5D“ stellt die Ebenen des Spiels im Raum hintereinander, mit Kanten und Schatten. Das Spiel selbst läuft unverändert.
+Den Blickwinkel ändern die rechte Maustaste (ziehen) oder der rechte Stick, die mittlere Maustaste setzt ihn zurück.
+
+| Licht | |
+|---|---|
+| Aus | nur Tiefe |
+| Sonne | festes Licht von links oben |
+| Tageslauf | Morgen bis Nacht in zwei Minuten |
+| Laterne | dunkel, ein Licht folgt den Figuren, helle bunte Figuren leuchten |
+
+Auf der Befehlszeile: `--depth 0..3 --light 0..3`. Braucht OpenGL, auf dem RG350M gibt es den Modus nicht.
+„Kanten glätten“ wirkt auch hier, gleich welche Stufe.
+Auflösung, LCD-Farben, Raster und Grafikpakete wirken in 2.5D nicht, Filme zeigen das normale Bild.
+
 ## Profile
 
 Ein Profil beschreibt ein Spiel: Name, Bedienung und Dinge, die von selbst geschehen sollen. `--profile DATEI` lädt es, `bundle --profile` packt es ein.

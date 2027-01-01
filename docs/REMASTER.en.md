@@ -28,6 +28,22 @@ Edit the images in `hd` with any paint program; keep names and sizes. `pack dump
 usually looks better:** backgrounds are made of 8×8 tiles, and tiles enlarged one by one show faint seams. Sprites are one image each. Every colour
 combination is a separate image, so fades produce many. Colours are rounded to 15 bits as on the device.
 
+## 2.5D and light
+
+In the menu under "Bild": "2.5D" places the layers of the game behind each other in space, with edges and shadows. The game itself runs unchanged.
+Drag with the right mouse button or use the right stick to change the angle, the middle mouse button resets it.
+
+| Licht | |
+|---|---|
+| Aus | depth only |
+| Sonne | fixed light from the upper left |
+| Tageslauf | morning to night in two minutes |
+| Laterne | dark, one light follows the sprites, bright colourful sprites glow |
+
+On the command line: `--depth 0..3 --light 0..3`. Needs OpenGL, the RG350M does not have this mode.
+Edge smoothing ("Kanten glätten") works here too, all levels look the same.
+Resolution, LCD colours, raster and graphics packs have no effect in 2.5D, and films show the normal picture.
+
 ## Profiles
 
 A profile describes a game: its name, controls and things that should happen by themselves. `--profile FILE` loads it, `bundle --profile` packs it.

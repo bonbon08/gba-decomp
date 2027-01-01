@@ -18,7 +18,7 @@ from .rom import Rom
 
 RUNTIME = Path(__file__).parent / "runtime"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "gbadecomp"
-SOURCES = ["cpu.c", "bus.c", "io.c", "bios.c", "save.c", "ppu.c", "apu.c", "recomp.c", "jit.c", "state.c", "script.c", "video.c", "window.c", "record.c", "record_game.c", "film.c", "perf.c", "gpu.c", "main.c",
+SOURCES = ["cpu.c", "bus.c", "io.c", "bios.c", "save.c", "ppu.c", "apu.c", "recomp.c", "jit.c", "state.c", "script.c", "video.c", "window.c", "record.c", "record_game.c", "film.c", "perf.c", "gpu.c", "depth.c", "main.c",
            "pack.c", "profile.c", "mods.c", "saves.c", "zip.c", "learn.c", "net.c", "input.c", "menu.c", "link.c", "platform.c", "oldsdl.c"]
 TRANSLATOR = ["__init__.py", "nachbau.py", "arm.py", "explore.py", "recomp.py"]     # traegt jedes Programm in sich, siehe nachbau.py
 HEADERS = ("gba.h", "cpu.h", "translated.h", "recomp.h")

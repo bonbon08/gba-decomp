@@ -114,7 +114,7 @@ static void config_path(char *out, int max) {
 }
 static struct { const char *name; int *v, lo, hi; } numbers[] = {
     {"vollbild", &set.fullscreen, 0, 1}, {"vsync", &set.vsync, 0, 1}, {"seitenverhaeltnis", &set.aspect, 0, ASPECT_N - 1}, {"ganzzahlig", &set.integer, 0, 1},
-    {"lautstaerke", &set.volume, 0, 100}, {"hd", &set.scale, -1, MAX_HD}, {"glaetten", &set.smooth, -1, 16}, {"verlauf", &set.blend, -1, 1}, {"lcd", &set.lcd, -1, 1}, {"raster", &set.raster, -1, 1}, {"grafikchip", &set.gpu, 0, 1},
+    {"lautstaerke", &set.volume, 0, 100}, {"hd", &set.scale, -1, MAX_HD}, {"glaetten", &set.smooth, -1, 16}, {"verlauf", &set.blend, -1, 1}, {"lcd", &set.lcd, -1, 1}, {"raster", &set.raster, -1, 1}, {"grafikchip", &set.gpu, 0, 1}, {"raum", &set.depth, -1, 3}, {"licht", &set.light, -1, 3},
     {"dauerfeuer", &set.autofire, 0, 3}, {"dauerfeuer_tasten", &set.autokeys, 0, 2}, {"platz", &set.slot, 1, SLOTS}, {"reihum", &set.turns, 0, 4},
     {"startmenue", &set.start, 0, 1}, {"leistungsanzeige", &set.perf, -1, 2}, {"aufzeichnen", &set.record, -1, 1}, {"weiterlernen", &set.learn, 0, 1}};
 /* Steuerung je Spiel: "spiel <Kennung> eingabe geraete..."; Zeilen anderer Spiele bleiben stehen */
@@ -134,7 +134,7 @@ static int game_line(const char *line) {
 #define N_NUMBERS (int)(sizeof numbers / sizeof *numbers)
 void settings_load(void) {
     char path[512], line[300], a[40], guid[40];
-    set = (Settings){.volume = 100, .vsync = 1, .slot = 1, .start = 1, .gpu = 1, .perf = -1, .record = -1, .learn = 1, .scale = -1, .smooth = -1, .lcd = -1, .raster = -1, .blend = -1};
+    set = (Settings){.volume = 100, .vsync = 1, .slot = 1, .start = 1, .gpu = 1, .perf = -1, .record = -1, .learn = 1, .scale = -1, .smooth = -1, .lcd = -1, .raster = -1, .blend = -1, .depth = -1, .light = -1};
     keys_default();
     keys2_default();
     n_others = 0;

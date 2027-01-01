@@ -14,6 +14,7 @@
 #include "pack.h"
 #include "profile.h"
 #include "video.h"
+#include "depth.h"
 #include "record.h"
 #include "film.h"
 int window_main(const char *title);
@@ -212,6 +213,10 @@ static int run(int argc, char **given) {
         else if (!strcmp(argv[i], "--no-learn")) no_learn = 1;
         else if (!strcmp(argv[i], "--keep-learning")) keep_learning = 1;
         else if (ARG("--aa")) { smooth = atoi(argv[++i]); if (smooth < 0 || smooth > 16 || smooth & (smooth - 1) || smooth == 1) { fprintf(stderr, "--aa: 0, 2, 4, 8 oder 16\n"); return 2; } }
+#ifndef HANDHELD
+        else if (ARG("--depth")) { depth = atoi(argv[++i]); if (depth < 0 || depth >= DEPTH_N) { fprintf(stderr, "--depth: 0 bis 3\n"); return 2; } if (!light) light = LIGHT_SUN; }
+        else if (ARG("--light")) { light = atoi(argv[++i]); if (light < 0 || light >= LIGHT_N) { fprintf(stderr, "--light: 0 bis 3\n"); return 2; } }
+#endif
         else if (!strcmp(argv[i], "--blend")) blend = 1;
         else if (!strcmp(argv[i], "--smooth")) smooth = 4;
         else if (!strcmp(argv[i], "--lcd")) lcd = 1;
