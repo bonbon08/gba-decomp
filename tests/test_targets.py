@@ -9,7 +9,7 @@ import tarfile
 import pytest
 
 from gbadecomp import port, targets
-from test_runtime import busy, module
+from test_runtime import busy, cpu_program, module
 
 HERE = {"pi": targets.CACHE / "raspbian-bullseye", "rg350": targets.CACHE / "opendingux-2022", "switch": targets.CACHE / "devkitpro"}
 ready = lambda name: pytest.param(name, marks=pytest.mark.skipif(not HERE[name].is_dir(), reason=f"Werkzeuge fuer {name} fehlen"))
@@ -108,6 +108,24 @@ def test_same_result_and_same_saves_as_on_the_pc(device, tmp_path):
     assert (tmp_path / "a").read_bytes() == (tmp_path / "b").read_bytes()
     play([*run, exe], "--frames", 600, "--input", tmp_path / "s.txt", "--capture", tmp_path / "rb")
     play([here], "--frames", 9999, "--replay", tmp_path / "rb")
+
+
+def test_translating_on_the_device_changes_nothing(device, tmp_path):
+    """RG350M: Maschinencode, der beim Spielen entsteht, gegen den Interpreter"""
+    name, run, exe = device
+    if name != "rg350":
+        pytest.skip("nur auf dem RG350M")
+
+    def play(p, *args):
+        r = subprocess.run([*map(str, run), str(exe), str(p), *map(str, args)], capture_output=True, text=True, env={**os.environ, "XDG_DATA_HOME": str(tmp_path / "d")})
+        assert r.returncode == 0, r.stdout + r.stderr
+        return re.findall(r"^\d+ \w{16}$", r.stdout, re.M), int((re.search(r"uebersetzt: (\d+)", r.stdout) or [0, 0])[1])
+    for a in (busy(), *(cpu_program(seed) for seed in range(3))):
+        p = module(tmp_path, a)
+        fast, _ = play(p, "--frames", 60, "--hash", 1, "--jit")
+        slow, none = play(p, "--frames", 60, "--hash", 1, "--interp")
+        assert len(slow) == 60 and fast == slow and not none
+    assert play(module(tmp_path, busy()), "--frames", 60, "--jit")[1] > 5
 
 
 @pytest.mark.parametrize("name", [ready("rg350"), ready("switch")])

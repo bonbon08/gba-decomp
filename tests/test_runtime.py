@@ -159,6 +159,34 @@ def test_translation_is_exact(run, tmp_path):
     assert any((tmp_path / "o/src").glob("code0*.c"))
 
 
+def polling():
+    """Wartet ohne BIOS: auf die Bildzeile und auf einen Zaehler, den die Unterbrechung hochzaehlt"""
+    a = Asm()
+    a.to_thumb()
+    for reg, value in ((0x04000004, 0x0008), (0x04000200, 0x0001)):
+        a.const(0, reg).const(1, value).t(0x6001)
+    a.const(0, 0x03007FFC).t(0x4900, 0xE001).word_of("isr").t(0x6001)
+    a.const(0, 0x04000208).t(0x2101, 0x6001)
+    a.const(4, 0x04000006).const(5, 0x03000000).const(6, 0x02000000)
+    a.mark("loop")
+    a.t(0x6829)                                                     # ldr r1, [r5]
+    a.mark("wait").t(0x682A, 0x428A).branch("wait", 0)              # ldr r2, [r5]; cmp r2, r1; beq
+    a.mark("line").t(0x8823, 0x2B50).branch("line", 1)              # ldrh r3, [r4]; cmp r3, #80; bne
+    a.t(0x6830, 0x1880, 0x18C0, 0x6030).branch("loop")
+    a.align().mark("isr")
+    a.arm(0xE3A00301, 0xE2800C02, 0xE3A01001, 0xE1C010B2)           # IF bestaetigen
+    a.arm(0xE3A02403, 0xE5923000, 0xE2833001, 0xE5823000, 0xE12FFF1E)
+    return a
+
+
+def test_waiting_is_skipped_exactly(run, tmp_path):
+    p = module(tmp_path, polling())
+    exe = port.port(rom.load(p), tmp_path / "o", [], 200, False, seeds=1, log=lambda s: None)
+    assert any("IDLE(" in f.read_text() for f in (tmp_path / "o/src").glob("code0*.c"))
+    a, b = (run(exe, p, "--frames", 200, "--hash", 1, *x).splitlines()[:-1] for x in ([], ["--interp"]))
+    assert len(set(a)) == 200 and a == b
+
+
 def test_states_and_sound(exe, run, tmp_path):
     p = module(tmp_path, busy())
     run(exe, p, "--frames", 100, "--save-state", tmp_path / "s", "--wav", tmp_path / "w.wav")

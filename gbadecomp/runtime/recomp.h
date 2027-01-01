@@ -11,6 +11,10 @@ extern u64 n_interp, n_native, t_interp, t_idle;
 extern u32 *interp_count;
 void recomp_init(void);                 /* auch nach recomp_add */
 int recomp_add(const Chunk *c, int nc, const Entry *e, int ne);
+int recomp_one(Chunk k, u32 addr);      /* ein Stueck waehrend des Spiels dazu; bytes gehoert danach recomp.c */
+extern int jit_on;                      /* jit.c: Unbekanntes sofort in Maschinenbefehle uebersetzen */
+extern u32 jit_made;
+int jit_try(Cpu *c);
 int recomp_describe(const char *path);
 void recomp_rom_changed(u32 a, u32 n);  /* Modulbereich geaendert (Mod): was davon abhaengt, rechnet ab jetzt der Interpreter */
 extern const Embedded tools[];          /* Uebersetzer als Python-Quelltext und die C-Koepfe, fuer learn.c */

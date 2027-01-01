@@ -30,16 +30,16 @@ The first time, the program fetches the tools itself into `~/.cache/gbadecomp/ge
 
 Everything can be remapped.
 
-If the device cannot draw 60 frames per second, the program drops frames instead of slowing the game down. Upscaling and smoothing cost too much on the weak devices; on the RG350M they are always off.
+If the device cannot draw 60 frames per second, the program drops frames instead of slowing the game down. Upscaling (HD) costs too much on the weak devices and is always off on the RG350M. Edges are smoothed there by the graphics chip at full screen resolution without dropping frames; the menu entry is “Kanten glätten”. In return the picture shown is always the previous one, a delay of one sixtieth of a second.
 
 ## Saves
 
 Save states have the same format on all devices. "Export und Import" in the start menu (see [Mods and saves](MODS.en.md)) moves them from the PC to the device and back.
-The ZIP file is in `/switch/gbadecomp/` on the Switch and in the home folder (`HOME`) on the RG350M. Put files to import in the same place.
+The ZIP file is in `/switch/gbadecomp/` on the Switch and on the SD card (`/media/sdcard`) on the RG350M, or in the home folder (`HOME`) without a card. Put files to import in the same place.
 
 ## Limits
 
-- Keep learning only works on the Pi, if `python3` and `gcc` are installed there. On the RG350M and Switch the rest stays with the interpreter.
+- Keep learning works on the Pi if `python3` and `gcc` are installed there. The RG350M translates new code to machine code while you play, without any compiler; this lasts until you quit and is redone next time. Code learned on the PC beforehand runs faster. On the Switch the rest stays with the interpreter.
 - Pi and RG350M were checked with QEMU and the libraries of the device: same pictures and same save states as on the PC. For the RG350M against the libraries of OpenDingux 2022-09-22.
 - Measured on a real RG350M (Mario & Luigi, without display output): about 10 ms per frame; 60 frames per second allow 16.7 ms.
 - The program starts on a real Switch, but has not been tested thoroughly there. Feedback is welcome.

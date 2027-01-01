@@ -90,6 +90,67 @@ def flow_arm(op: int, pc: int) -> Flow:
     return (end if op >> 20 & 1 and op >> 12 & 15 == 15 else "N"), -1, 4
 
 
+def waits(ops: list[int], t: int) -> bool:
+    """Schleifenrumpf ohne den Ruecksprung: liest er nur, und rechnet jede Runde dasselbe wie die vorige?"""
+    steps: list[tuple[set[int], set[int]]] = []             # gelesene, geschriebene Register
+    for op in ops:
+        if t:
+            top, d, s, b = op >> 11, op & 7, op >> 3 & 7, op >> 8 & 7
+            if top < 3:
+                use, put = {s}, {d}
+            elif top == 3:
+                use, put = {s} if op >> 10 & 1 else {s, op >> 6 & 7}, {d}
+            elif top == 4:
+                use, put = set(), {b}
+            elif top < 8:
+                use, put = {b}, set() if top == 5 else {b}
+            elif top == 8 and op >> 10 & 1:
+                hd, hs, k = d | op >> 4 & 8, op >> 3 & 15, op >> 8 & 3
+                if k == 3 or 15 in (hd, hs):
+                    return False
+                use, put = {hs} if k == 2 else {hd, hs}, set() if k == 1 else {hd}
+            elif top == 8:
+                k = op >> 6 & 15
+                if k in (2, 3, 4, 5, 6, 7):                     # haengt am alten Uebertrag
+                    return False
+                use, put = {s} if k in (9, 15) else {d, s}, set() if k in (8, 10, 11) else {d}
+            elif top == 9:
+                use, put = set(), {b}
+            elif top in (10, 11) and op >> 9 & 7 >= 3:
+                use, put = {s, op >> 6 & 7}, {d}
+            elif top in (13, 15, 17):
+                use, put = {s}, {d}
+            elif top == 19:
+                use, put = {13}, {b}
+            else:
+                return False
+        else:
+            g, n, d = op >> 25 & 7, op >> 16 & 15, op >> 12 & 15
+            if op >> 28 != 14:
+                return False
+            if g == 2 and op >> 20 & 1 and op >> 24 & 1 and not op >> 21 & 1:
+                use, put = {n} - {15}, {d}
+            elif g == 0 and op & 0x90 == 0x90 and op >> 5 & 3 and op >> 20 & 1 and op >> 24 & 1 and op >> 22 & 1 and not op >> 21 & 1:
+                use, put = {n} - {15}, {d}
+            elif (g == 1 or (g == 0 and not op & 0xFF0)) and op & 0x01900000 != 0x01000000 and op >> 21 & 15 not in (5, 6, 7):
+                k = op >> 21 & 15
+                use, put = (set() if k in (13, 15) else {n}) | (set() if g else {op & 15}), set() if 8 <= k < 12 else {d}
+                if 15 in use:
+                    return False
+            else:
+                return False
+            if 15 in put:
+                return False
+        steps.append((use, put))
+    changed = set().union(*(p for _, p in steps)) if steps else set()
+    fresh: set[int] = set()
+    for use, put in steps:
+        if use & changed - fresh:                               # nimmt etwas aus der vorigen Runde mit
+            return False
+        fresh |= put
+    return True
+
+
 def reglist(bits: int) -> str:
     out, i = [], 0
     while i < 16:

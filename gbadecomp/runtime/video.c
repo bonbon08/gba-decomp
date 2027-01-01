@@ -5,12 +5,12 @@
 #include <unistd.h>
 #include "video.h"
 int no_picture;
-int smooth, lcd, raster, blend;
+int smooth, lcd, raster, blend, red_low, video_corners;
 static u32 lut[32768];
 static int lut_kind = -1;
 static void colors(void) {
-    if (lut_kind == lcd) return;
-    lut_kind = lcd;
+    if (lut_kind == (lcd | red_low << 1)) return;
+    lut_kind = lcd | red_low << 1;
     for (u32 i = 0; i < 32768; i++) {
         u32 r = i & 31, g = i >> 5 & 31, b = i >> 10 & 31;
         if (lcd) {                      /* blasser Bildschirm des Originals */
@@ -18,6 +18,7 @@ static void colors(void) {
             R = (R > 960 ? 960 : R) >> 2; G = (G > 960 ? 960 : G) >> 2; B = (B > 960 ? 960 : B) >> 2;
             lut[i] = R << 16 | G << 8 | B;
         } else lut[i] = (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2);
+        if (red_low) lut[i] = 0xFF000000 | (lut[i] & 0xFF00) | lut[i] >> 16 | (lut[i] & 255) << 16;
     }
 }
 /* Scale2x auf Nummern: rundet Treppen, ohne neue Farben zu erfinden. Ein Punkt Rand ringsum gehoert zu `in`, die Zeilen sind ROW lang */
@@ -136,6 +137,18 @@ static void draw_row(u32 *buf, int y, int S, int W) {
     const u16 *line = screen + (size_t)y * S * W;
     u32 *to = buf + (size_t)y * S * W;
     int fine = screen_fine[y];
+    if (S == 1 && video_corners) {              /* 16: oben links, 32: oben rechts, 64: unten links, 128: unten rechts */
+        const u16 *u = tiny[y ? y - 1 : 0], *c = tiny[y], *d = tiny[y < SCREEN_H - 1 ? y + 1 : y];
+        for (int x = 0; x < SCREEN_W; x++) {
+            u32 a = u[x], b = d[x], code = 0;
+            if (a != b) {
+                u32 l = c[x ? x - 1 : 0], r = c[x < SCREEN_W - 1 ? x + 1 : x];
+                if (l != r) code = (l == a) << 28 | (r == a) << 29 | (l == b) << 30 | (u32)(r == b) << 31;
+            }
+            to[x] = (lut[c[x] & 0x7FFF] & 0xFFFFFF) | code;
+        }
+        return;
+    }
     if (S == 1) { for (int x = 0; x < W; x++) to[x] = lut[line[x] & 0x7FFF]; return; }
     if (fine) for (int i = 0; i < W * S; i++) to[i] = lut[line[i] & 0x7FFF];
     if (!smooth) {
@@ -274,14 +287,14 @@ int video_changed(int *from, int *to) { *from = new_from; *to = new_to; return n
 void video_image(u32 **out, int *w, int *h) {
     static u32 buf[SCREEN_H * MAX_HD * SCREEN_W * MAX_HD];
     static u16 small[SCREEN_H][SCREEN_W];
-    static struct { int S, smooth, lcd, raster, blend; } was;
+    static struct { int S, smooth, lcd, raster, blend, corners; } was;
     static u8 was_fine[SCREEN_H];
-    int S = screen_hd, W = SCREEN_W * S, H = SCREEN_H * S, all = was.S != S || was.smooth != smooth || was.lcd != lcd || was.raster != raster || was.blend != blend, count = 0;
+    int S = screen_hd, W = SCREEN_W * S, H = SCREEN_H * S, all = was.S != S || was.smooth != smooth || was.lcd != lcd || was.raster != raster || was.blend != blend || was.corners != video_corners, count = 0;
     /* Eine Zeile haengt von zwei Nachbarzeilen ab, ein Farbverlauf von zwei Streifen */
-    int reach = S == 1 ? 0 : blend ? 2 * THIN + 2 : smooth ? 2 : 0;
+    int reach = S == 1 ? video_corners : blend ? 2 * THIN + 2 : smooth ? 2 : 0;
     u8 fresh[SCREEN_H];
     tiny = small;
-    was.S = S; was.smooth = smooth; was.lcd = lcd; was.raster = raster; was.blend = blend;
+    was.S = S; was.smooth = smooth; was.lcd = lcd; was.raster = raster; was.blend = blend; was.corners = video_corners;
     colors();
     for (int y = 0; y < SCREEN_H; y++) {
         u16 row[SCREEN_W];

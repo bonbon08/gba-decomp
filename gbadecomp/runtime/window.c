@@ -15,6 +15,8 @@
 #include "perf.h"
 #include "recomp.h"
 #include "record.h"
+#include "film.h"
+#include "gpu.h"
 extern const char *demo_state, *demo_input, *ui_script;
 extern int start_menu, keep_learning, window_scripted;
 extern char **self_args;
@@ -23,6 +25,7 @@ static SDL_AudioDeviceID dev;
 static void audio_open(void) {
     SDL_AudioSpec want = {.freq = RATE, .format = AUDIO_S16SYS, .channels = 2, .samples = 512};
 #ifdef HANDHELD
+    want.samples = 1024;                      /* bei 512 reisst der Ton ab, wenn der eine Kern voll zu tun hat */
     want.callback = old_callback();
 #endif
     if (dev) SDL_CloseAudioDevice(dev);
@@ -240,11 +243,61 @@ static void saved_view(void) {
     hd = 1; smooth = raster = blend = 0;
 #endif
 }
+#ifdef HANDHELD
+/* Das naechste Bild des Spiels rechnen, waehrend dieser Faden auf Grafikchip und Bildwechsel wartet. Nach ahead_wait gehoert alles wieder ihm */
+#include <pthread.h>
+#include <semaphore.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static sem_t ahead_go, ahead_done;
+static int ahead_runs, ahead_ready;
+static u64 ahead_time;
+static void *ahead_work(void *arg) {
+    (void)arg;
+    setpriority(PRIO_PROCESS, syscall(SYS_gettid), 10);      /* Ausgabe geht vor: sie hat nur kurz zu tun, muss aber puenktlich sein */
+    for (;;) {
+        while (sem_wait(&ahead_go)) {}
+        u64 t = perf_now();
+        game_frame(m.keys);
+        ahead_time = perf_now() - t;
+        sem_post(&ahead_done);
+    }
+    return 0;
+}
+static int ahead_start(void) {
+    if (!ahead_ready) {
+        pthread_t t;
+        pthread_attr_t a;
+        sem_init(&ahead_go, 0, 0); sem_init(&ahead_done, 0, 0);
+        pthread_attr_init(&a);
+        pthread_attr_setstacksize(&a, 8 << 20);
+        ahead_ready = pthread_create(&t, &a, ahead_work, 0) ? -1 : 1;
+    }
+    if (ahead_ready < 0) return 0;
+    ahead_runs = 1;
+    sem_post(&ahead_go);
+    return 1;
+}
+static void ahead_wait(void) {
+    if (!ahead_runs) return;
+    while (sem_wait(&ahead_done)) {}
+    ahead_runs = 0;
+    perf_add(PERF_GAME, ahead_time);
+}
+#else
+enum { ahead_runs = 0 };
+static int ahead_start(void) { return 0; }
+static void ahead_wait(void) {}
+#endif
 int window_main(const char *title) {
 #ifdef SDL_HINT_APP_NAME
     SDL_SetHint(SDL_HINT_APP_NAME, "gbadecomp");
 #endif
     link_idle = hang_up;
+#ifdef SDL_HINT_RENDER_BATCHING
+    SDL_SetHint(SDL_HINT_RENDER_BATCHING, "1");   /* steht SDL_RENDER_DRIVER in der Umgebung, schickt SDL sonst jeden Buchstaben einzeln zum Grafikchip */
+#endif
 #ifdef __SWITCH__
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 #endif
@@ -264,13 +317,30 @@ int window_main(const char *title) {
     int wide, high;
     platform_window(&wide, &high);
     SDL_Window *w = SDL_CreateWindow(head, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, wide, high, SDL_WINDOW_RESIZABLE);
+#ifdef HANDHELD                                /* das Geraet gibt "opengles" vor, Shader kann erst opengles2 */
+    SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "opengles2", SDL_HINT_OVERRIDE);
+#endif
     SDL_Renderer *r = w ? SDL_CreateRenderer(w, -1, 0) : 0;
+#ifdef HANDHELD
+    if (w && !r) { SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "", SDL_HINT_OVERRIDE); r = SDL_CreateRenderer(w, -1, 0); }
+#endif
     if (!r) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+    SDL_RendererInfo about;
+    u32 format = SDL_PIXELFORMAT_ARGB8888;     /* OpenGL ES 1 kennt nur ABGR und liesse sonst jedes Bild umrechnen */
+    if (!SDL_GetRendererInfo(r, &about)) for (u32 i = 0, had = 0; i < about.num_texture_formats && !had; i++) {
+        if (about.texture_formats[i] == SDL_PIXELFORMAT_ARGB8888) had = 1, format = SDL_PIXELFORMAT_ARGB8888;
+        else if (about.texture_formats[i] == SDL_PIXELFORMAT_ABGR8888) format = SDL_PIXELFORMAT_ABGR8888;
+    }
+    if (gpu_start(r)) format = SDL_PIXELFORMAT_ABGR8888;
+    red_low = format == SDL_PIXELFORMAT_ABGR8888;
     ui_init(r);
 #ifdef HANDHELD
     set.fullscreen = 1;
 #endif
     if (set.fullscreen) apply_window(w);
+#ifdef HANDHELD
+    if (keep_learning) jit_on = set.learn;
+#endif
     if (keep_learning && set.learn) {
         if (!learn_screen(r)) { SDL_Quit(); return 0; }
         learn_load();
@@ -285,7 +355,7 @@ int window_main(const char *title) {
     else unsaved = !window_scripted;
     int from_cli = replay != 0;                /* --replay: danach ist Schluss */
     if (from_cli) { const char *err = play_start(replay); if (err) { fprintf(stderr, "%s: %s\n", replay, err); SDL_Quit(); return 1; } }
-    int run = 1, loops = 0, reload = 0, dropped = 0;        /* dropped: nicht gezeichnete Bilder in Folge */
+    int run = 1, loops = 0, reload = 0, dropped = 0, skip = 0;        /* skip: das naechste Bild nicht zeichnen; dropped: wie viele das schon in Folge sind */
 #define DO(what) do { \
         switch (what) { \
         case DO_CLOSE: menu_open = 0; input_release(); break; \
@@ -327,7 +397,9 @@ int window_main(const char *title) {
         } } while (0)
     while (run) {
         SDL_Event e;
-        int todo;
+        int todo, blank = no_picture;          /* blank: das zuletzt gerechnete Bild wurde nicht gezeichnet */
+        no_picture = skip;
+        video_corners = gpu_on && set.gpu;
         perf_lap(PERF_WAIT);
         ui_replay(r, loops++);
         while (SDL_PollEvent(&e)) {
@@ -340,6 +412,8 @@ int window_main(const char *title) {
             else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) input_key(&e.key);
             else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) input_release();
         }
+        char film[300];
+        if (film_poll(film, sizeof film)) { if (menu_open) menu_note(film); else if (!film_busy()) tell(film, 250); }
         if (*ui_drop) {
             if (starting && net_state == NET_OFF) { todo = menu_drop(ui_drop); DO(todo); }
             else tell("Spielstände und Mods nimmt das Startmenü an: " MENU_KEY ", „Zum Startmenü“", 250);
@@ -366,7 +440,8 @@ int window_main(const char *title) {
         if (menu_open && news) { menu_note(news); toast_left = 0; }
         was = net_state;
         rec_follow();
-        int moved = 0, fast = 0;
+        int moved = 0, fast = 0, seen = -1;
+        static u32 *px; static int pw, ph, from, to;
         if (net_state == NET_PLAYING) {       /* laeuft auch bei offenem Menue weiter, sonst staenden alle */
             net_keys(menu_open ? 0 : input_keys);
             late = net_behind() > net_delay() / 2 + 2 ? late + 1 : 0;
@@ -382,27 +457,38 @@ int window_main(const char *title) {
                 else { char s_[160]; snprintf(s_, sizeof s_, "%s", play_result()); DO(DO_TITLE); menu_note(s_); }
                 continue;
             }
-            game_frame(m.keys);
             fast = input_warp && !link_state;
+#ifdef HANDHELD
+            if (t && !hurry && !fast && !menu_open && !link_state) {      /* gezeigt wird das vorige Bild, das neue entsteht nebenher */
+                seen = !blank;
+                if (seen) { video_image(&px, &pw, &ph); video_changed(&from, &to); }
+                audio_frame(0);
+                perf_lap(PERF_PICTURE);
+                if (++played % 60 == 0) save_flush();
+                learn_tick();                  /* vorher: gleich gehoert der Spielstand dem anderen Faden */
+                if (!ahead_start()) game_frame(m.keys);
+            } else
+#endif
+            { game_frame(m.keys); if (++played % 60 == 0) save_flush(); }
             moved = 1;
-            if (++played % 60 == 0) save_flush();
         }
-        if (moved) learn_tick();
+        if (moved && !ahead_runs) learn_tick();
         u64 now = SDL_GetPerformanceCounter();
         if (fast && !ui_file) {               /* vorspulen: nur ab und zu zeichnen */
             audio_drop();
             due = now;
             if (now - drawn < freq / 30) { perf_lap(PERF_GAME); perf_loop(m.frame, 0, n_interp); continue; }
-        } else audio_frame(menu_open && !starting && net_state != NET_PLAYING && !link_state);
+        } else if (!ahead_runs) audio_frame(menu_open && !starting && net_state != NET_PLAYING && !link_state);
         perf_lap(PERF_GAME);
-        int seen = !no_picture;
-        if (!no_picture) {
-        static u32 *px; static int pw, ph;
-        int from = 0, to = 0;
+        int done = seen >= 0;                  /* Bild ist schon fertig */
+        if (!done) seen = !no_picture;
+        if (seen) {
+        static int by_gpu;
+        if (!done) from = to = 0;
         SDL_FRect dst = picture(r);
         hd_limit = (int)(dst.h + SCREEN_H - 1) / SCREEN_H;        /* feiner als der Bildschirm zu rechnen, kostet nur Zeit; gilt ab dem naechsten Bild */
         if (hd_limit < 1) hd_limit = 1; else if (hd_limit > MAX_HD) hd_limit = MAX_HD;
-        if (moved || menu_open || !t) { video_image(&px, &pw, &ph); video_changed(&from, &to); }
+        if (!done && (moved || menu_open || !t)) { video_image(&px, &pw, &ph); video_changed(&from, &to); }
         perf_lap(PERF_PICTURE);        /* im Menue koennen sich die Bildeinstellungen aendern */
         if (!t || pw != tw || ph != th || t_hd != hd) {
             if (t) SDL_DestroyTexture(t);
@@ -411,15 +497,19 @@ int window_main(const char *title) {
 #else
             SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, hd > 1 ? "1" : "0");
 #endif
-            t = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tw = pw, th = ph);
+            t = SDL_CreateTexture(r, format, SDL_TEXTUREACCESS_STREAMING, tw = pw, th = ph);
             SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
             from = 0; to = ph; t_hd = hd;
         }
+        if (by_gpu != (gpu_on && set.gpu)) { by_gpu ^= 1; from = 0; to = ph; }
+        if (by_gpu) gpu_picture(r, px, from, to, &dst);
+        else {
         if (to > from) SDL_UpdateTexture(t, &(SDL_Rect){0, from, pw, to - from}, px + (size_t)from * pw, pw * 4);
-        if (moved) shown++;
         SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
         SDL_RenderClear(r);
         SDL_RenderCopyF(r, t, 0, &dst);
+        }
+        if (moved) shown++;
         perf_draw(r, rec_line());
         if (menu_open) menu_draw(r);
         else if (toast_left) { toast_left--; ui_banner(r, toast); }
@@ -436,22 +526,33 @@ int window_main(const char *title) {
 #endif
             );
         if (hurry) ui_replay(r, loops);        /* Bildschirmfotos vor dem Umschalten */
+#ifdef HANDHELD
+        gpu_flush(r);
+#endif
         SDL_RenderPresent(r);
         drawn = now;
         }
         perf_lap(PERF_OUTPUT);
+        ahead_wait();
         perf_loop(m.frame, seen, n_interp);
         if (hurry) { if (net_state != NET_OFF || menu_open) SDL_Delay(1); continue; }
         due += freq * FRAME_CYCLES / CLOCK;
         now = SDL_GetPerformanceCounter();
         /* Rechner zu langsam: Bilder auslassen statt das Spiel zu bremsen, hoechstens drei hintereinander */
-        no_picture = now > due + freq / 50 && dropped < 3 && t && !menu_open && net_state == NET_OFF;
-        dropped = no_picture ? dropped + 1 : 0;
+        skip = now > due + freq / 50 && dropped < 3 && t && !menu_open && net_state == NET_OFF;
+        dropped = skip ? dropped + 1 : 0;
         if (now > due + freq / 5) due = now;   /* zu weit zurueck: nicht nachholen */
+#ifdef HANDHELD
+        /* Den Takt gibt der Bildwechsel (60 je Sekunde), auf den die Ausgabe ohnehin wartet. Wer nach der Uhr des GBA (59,73) wartet, verpasst ihn je
+           nach Lage um Haaresbreite und zeigt dann nur jedes zweite Bild. Laeuft das Spiel anderthalb Bilder voraus, wird einmal eins gewartet */
+        u64 frame = freq * FRAME_CYCLES / CLOCK;
+        if (seen && !menu_open && due > now && due - now < frame * 3 / 2) continue;
+        if (seen && !menu_open && due > now) { SDL_Delay(frame * 1000 / freq); continue; }
+#endif
         while ((now = SDL_GetPerformanceCounter()) < due) SDL_Delay((due - now) * 1000 / freq > 1 ? (due - now) * 1000 / freq - 1 : 0);
     }
     keep_state();
-    rec_stop(); play_stop();
+    rec_stop(); play_stop(); film_stop();
     net_leave();
     link_leave();
     learn_save();

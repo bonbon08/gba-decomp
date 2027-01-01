@@ -1,8 +1,10 @@
 """Bewegungen aufzeichnen und abspielen: kleine Datei, bitgleiches Spiel, eigene Spielstaende bleiben unberuehrt"""
 import os
 import re
+import shutil
 import subprocess
 
+import pytest
 from test_net import game
 
 SCRIPT = "100 a\n130\n200 left b\n260 up\n300\n700 start\n720\n1100 r\n"
@@ -84,7 +86,7 @@ def test_window_records_and_plays_from_the_menu(exe, tmp_path):
     assert {f: f.read_bytes() for f in home.rglob("*") if f.is_file()} == before          # nichts gesichert, nichts ueberschrieben
     assert len({(tmp_path / f"{n}.ppm").read_bytes() for n in ("liste", "spiel", "ende")}) == 3
     # loeschen: oben umschalten, zweimal Enter
-    drop = "".join(f"{5 + i} key Down\n" for i in range(4)) + "10 key Return\n12 key Up\n13 key Return\n14 key Down\n15 key Return\n"
+    drop = "".join(f"{5 + i} key Down\n" for i in range(4)) + "10 key Return\n12 key Up\n13 key Left\n14 key Down\n15 key Return\n"
     window(exe, tmp_path, p, "--no-learn", keys=drop + "20 quit\n")
     assert files(home)
     window(exe, tmp_path, p, "--no-learn", keys=drop + "16 key Return\n20 quit\n")
@@ -96,3 +98,66 @@ def test_window_replay_from_the_command_line_ends_by_itself(exe, tmp_path):
     (tmp_path / "s.txt").write_text(SCRIPT)
     go(exe, tmp_path, p, "--frames", 400, "--input", tmp_path / "s.txt", "--capture", rec)
     assert "Wiedergabe zu Ende\n" in window(exe, tmp_path, p, "--no-learn", "--replay", rec, keys="5000 quit\n")
+
+
+def recorded(exe, tmp_path, frames=400):
+    p, rec = game(tmp_path / "p.gba"), tmp_path / "a-20261231-194500.aufnahme"
+    (tmp_path / "s.txt").write_text(SCRIPT)
+    go(exe, tmp_path, p, "--frames", frames, "--input", tmp_path / "s.txt", "--capture", rec)
+    return p, rec
+
+
+def test_import_by_drop_and_export_from_the_menu(exe, tmp_path):
+    p, rec = recorded(exe, tmp_path)
+    out = tmp_path / "raus"
+    out.mkdir()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="{out}"\n')
+    bad = tmp_path / "b.aufnahme"
+    bad.write_bytes(b"x" * 99)
+    window(exe, tmp_path, p, "--no-learn", keys=f"5 drop {bad}\n20 quit\n")
+    assert not files(tmp_path / "daten")
+    # hereinziehen oeffnet die Seite mit den Aufzeichnungen: hoch, zweimal weiter, runter, Enter
+    window(exe, tmp_path, p, "--no-learn", keys=f"5 drop {rec}\n10 key Up\n11 key Right\n12 key Right\n13 key Down\n14 key Return\n20 quit\n")
+    own, = files(tmp_path / "daten")
+    sent, = out.iterdir()
+    assert own.read_bytes() == sent.read_bytes() == rec.read_bytes()
+    assert sent.name.endswith("_20261231-194500.aufnahme")
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg fehlt")
+def test_film(exe, tmp_path):
+    p, rec = recorded(exe, tmp_path)
+    film = tmp_path / "f.mp4"
+    assert "Film fertig" in go(exe, tmp_path, p, "--replay", rec, "--film", film, "--hd", 2)
+    said = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries", "stream=codec_name,width,height,nb_read_frames,duration", "-of", "default=nw=1", str(film)],
+                          capture_output=True, text=True).stdout
+    assert "codec_name=h264" in said and "codec_name=aac" in said and "width=480" in said and "height=320" in said and "nb_read_frames=400" in said
+    assert all(6.5 < float(d) < 6.9 for d in re.findall(r"duration=([\d.]+)", said))         # Bild und Ton gleich lang
+    assert sorted(f.name for f in tmp_path.glob("f.mp4*")) == ["f.mp4"]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg fehlt")
+def test_film_from_the_menu(exe, tmp_path):
+    p, rec = recorded(exe, tmp_path)
+    out = tmp_path / "raus"
+    out.mkdir()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="{out}"\n')
+    keys = f"5 drop {rec}\n10 key Up\n11 key Right\n13 key Down\n14 key Return\n"
+    window(exe, tmp_path, p, "--no-learn", keys=keys + "16 quit\n")          # vorher geschlossen: nichts bleibt liegen
+    assert not list(out.iterdir())
+    for f in files(tmp_path / "daten"):
+        f.unlink()
+    window(exe, tmp_path, p, "--no-learn", keys=keys + "1500 quit\n")
+    film, = out.iterdir()
+    assert film.name.endswith("_20261231-194500.mp4") and film.read_bytes()[4:8] == b"ftyp"
+
+
+def test_film_without_ffmpeg_or_recording(exe, tmp_path):
+    p, rec = recorded(exe, tmp_path, 200)
+    r = subprocess.run([str(exe), str(p), "--replay", str(rec), "--film", str(tmp_path / "f.mp4")], capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "PATH": str(tmp_path), "XDG_DATA_HOME": str(tmp_path / "daten")})
+    assert r.returncode == 1 and "ffmpeg fehlt" in r.stderr
+    assert not list(tmp_path.glob("f.mp4*"))
+    assert "--replay" in go(exe, tmp_path, p, "--film", tmp_path / "f.mp4", ok=False)

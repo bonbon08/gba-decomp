@@ -15,6 +15,7 @@
 #include "profile.h"
 #include "video.h"
 #include "record.h"
+#include "film.h"
 int window_main(const char *title);
 int start_menu, keep_learning, window_scripted;
 const char *capture, *replay;           /* in diese Datei aufzeichnen, diese abspielen */
@@ -161,6 +162,7 @@ static int run(int argc, char **given) {
     u32 frames = 0, every = 0, hash_every = 0;
     const char *file = 0, *shots = 0, *learn = 0, *wav = 0, *dump = 0, *from = 0, *to = 0, *sav = 0;
     int random = 0, stats = 0;
+    const char *film = 0;
     u32 draw = 0;
     for (int i = 1; i < argc; i++) {
 #define ARG(x) (!strcmp(argv[i], x) && i + 1 < argc)
@@ -191,6 +193,7 @@ static int run(int argc, char **given) {
         else if (ARG("--dump-gfx")) pack_dump(dump_gfx = argv[++i]);
         else if (ARG("--capture")) capture = argv[++i];
         else if (ARG("--replay")) replay = argv[++i];
+        else if (ARG("--film")) film = argv[++i];
         else if (!strcmp(argv[i], "--rec")) rec_auto = 1;
         else if (ARG("--fps")) { perf = atoi(argv[++i]); if (perf < 0 || perf > 2) perf = 1; }
         else if (ARG("--demo-state")) demo_state = argv[++i];
@@ -205,6 +208,7 @@ static int run(int argc, char **given) {
         else if (ARG("--link-port")) link_port = atoi(argv[++i]);
         else if (ARG("--verify")) verify_every = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--play")) play = 1;
+        else if (!strcmp(argv[i], "--jit")) jit_on = 1;
         else if (!strcmp(argv[i], "--no-learn")) no_learn = 1;
         else if (!strcmp(argv[i], "--keep-learning")) keep_learning = 1;
         else if (ARG("--aa")) { smooth = atoi(argv[++i]); if (smooth < 0 || smooth > 16 || smooth & (smooth - 1) || smooth == 1) { fprintf(stderr, "--aa: 0, 2, 4, 8 oder 16\n"); return 2; } }
@@ -216,6 +220,11 @@ static int run(int argc, char **given) {
         else if (!strcmp(argv[i], "--stats")) stats = 1;
         else if (argv[i][0] == '-') { fprintf(stderr, "Unbekannte oder unvollstaendige Option %s\n", argv[i]); return 2; }
         else file = argv[i];
+    }
+    if (film) {
+        if (!replay) { fprintf(stderr, "--film braucht --replay AUFZEICHNUNG\n"); return 2; }
+        frames = ~0u;
+        if (hd < 2) hd = 4;
     }
     if (hd < 1 || hd > MAX_HD) hd = 1;
     if ((smooth || raster || blend) && hd < 2) hd = 4;
@@ -238,7 +247,7 @@ static int run(int argc, char **given) {
     if (verify_every && !use_translated) verify_every = 0;
     recomp_init();
     for (int i = 0; i < n_with; i++) { const char *err = mod_load(with[i]); if (err) { fprintf(stderr, "Mod %s: %s\n", with[i], err); return 1; } }
-    if (!frames && use_mods && !n_with && !learn) mods_load();
+    if ((!frames || film) && use_mods && !n_with && !learn) mods_load();
     machine_reset();
     if (learn) trace_start();
     if (keep_learning && frames) {              /* ohne Fenster, zum Pruefen */
@@ -253,7 +262,7 @@ static int run(int argc, char **given) {
         if (!frames) { fprintf(stderr, "--net-host und --net-join brauchen --frames; im Fenster geht es ueber das Startmenue\n"); return 2; }
         return net_run(guests, join, frames, turns, from != 0);
     }
-    audio_on = !frames || wav;
+    audio_on = !frames || wav || film;
     if (cable || plug) {
         if (!(plug ? link_join(plug) : link_host(cable))) { fprintf(stderr, "Linkkabel: %s\n", link_message()); return 1; }
         for (int i = 0; frames && link_state != LINK_ON; i++) {          /* ohne Fenster: erst rechnen, wenn alle da sind */
@@ -279,6 +288,8 @@ static int run(int argc, char **given) {
     if (wav) { if (!(w = fopen(wav, "wb"))) { perror(wav); return 1; } wav_head(w, 0); }
     const char *no = capture ? rec_start(capture) : replay ? play_start(replay) : 0;
     if (no) { fprintf(stderr, "%s: %s\n", capture ? capture : replay, no); return 1; }
+    if (film && (no = film_open(film))) { fprintf(stderr, "%s: %s\n", film, no); return 1; }
+    int filming = 1;
     u32 done = 0;                               /* bei der Wiedergabe springt m.frame */
     if (replay) start = m.frame;
     while (replay ? done < frames : m.frame - start < frames) {
@@ -292,7 +303,9 @@ static int run(int argc, char **given) {
         m.keys = own;
         static i16 buf[4096 * 2];
         int got;
-        while ((got = audio_take(buf, 4096))) if (w) { fwrite(buf, 4, got, w); bytes += got * 4; }
+        while ((got = audio_take(buf, 4096))) { if (w) { fwrite(buf, 4, got, w); bytes += got * 4; } if (film && !film_sound(buf, got)) filming = 0; }
+        if (film && filming && !film_frame(done, rec_total())) filming = 0;
+        if (!filming) break;
         if (shots && every && (m.frame - start) % every == 0) shot(shots, m.frame);
         if (draw) {                             /* Bild fertig rechnen wie im Fenster, zum Messen und Vergleichen */
             static u64 sum = FNV;
@@ -305,6 +318,7 @@ static int run(int argc, char **given) {
         if (m.crashed) break;
     }
     if (w) { wav_head(w, bytes); fclose(w); }
+    if (film) { if ((no = film_close(filming))) { fprintf(stderr, "%s: %s\n", film, no); return 1; } printf("Film fertig: %s\n", film); }
     if (dump) {                                 /* Register, Palette, Figuren, Bildspeicher, IWRAM, EWRAM hintereinander */
         FILE *f = fopen(dump, "wb");
         if (!f) { perror(dump); return 1; }
@@ -316,11 +330,12 @@ static int run(int argc, char **given) {
     if (!pack_dump_save()) { perror(dump_gfx); return 1; }
     if (to && !state_save(to)) { perror(to); return 1; }
     rec_stop();
-    if (replay) { printf("%s: %u Bilder\n", play_result(), done); if (play_differs()) return 4; }
+    if (replay) { printf("%s: %u Bilder\n", play_result(), done); if (play_differs() && !film) return 4; }
     save_flush();
     script_end(m.frame);
     if (stats) stats_print();
     double busy = (double)(m.frame - start) * FRAME_CYCLES - t_idle;
+    if (jit_made) printf("Beim Spielen uebersetzt: %u Stuecke\n", jit_made);
     printf("%u Bilder, PC %08x%s, Interpreter %.3f %% der Rechenzeit (%llu Befehle), uebersetzt %llu Aufrufe\n", m.frame, m.cpu.pc, m.crashed ? " (ABGESTUERZT)" : "",
            busy > 0 ? 100 * t_interp / busy : 0, (unsigned long long)n_interp, (unsigned long long)n_native);
     if (cable || plug) { const char *s = link_message(); printf("Linkkabel: %s\n", link_state == LINK_ON ? "verbunden" : s ? s : "getrennt"); link_leave(); }

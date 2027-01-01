@@ -255,13 +255,15 @@ void irq_enter(Cpu *c) {
     c->left -= 24;
 }
 void swi(Cpu *c, u32 n) {
-    i32 before = c->left;
+    u64 before = NOW();                     /* nicht c->left: das setzt force() zurueck, wenn der Aufruf auf Code schreibt */
+    u64 until = m.deadline;
     work(c, n);
-    if (n < 0x0B || n > 0x18 || before - c->left < 400) return;
-    u32 rest = before - c->left, i = c->i;
+    if (n < 0x0B || n > 0x18 || NOW() - before < 400) return;
+    u32 rest = NOW() - before, i = c->i;
     /* Vielleicht wartet darunter schon ein anderer Aufruf, denn der Unterbrechungscode darf selbst das BIOS rufen: dessen Rueckweg aufheben */
     u32 lr = c->mode == 19 ? c->r[14] : c->bank[3][1], spsr = c->mode == 19 ? c->spsr : c->bank[3][2];
-    c->left = before;
+    c->left += rest;
+    if (m.deadline != until) force();       /* das naechste Ereignis neu bestimmen, gerechnet von hier */
     exception(c, 19, c->pc, BUSY_LOOP);
     c->i = i;
     c->r[13] -= 12;

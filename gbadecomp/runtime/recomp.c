@@ -15,6 +15,11 @@ static i32 *next;                       /* Einsprung + 1; mehrere Fassungen je A
 static i32 *rom_page[8192], first_iw[0x4000], first_ew[0x20000];
 static i32 page_first[128 + 1024];      /* Seiten zu 256 Byte: IWRAM, dann EWRAM */
 static struct { i32 chunk, next; } *page_list;
+static int n_pages, room_all, room_pages;       /* belegt, Platz */
+
+/* Zuletzt gefundene Einspruenge: spart die Suche ueber fuenf Tabellen */
+enum { QUICK = 512 };
+static struct { u32 key, at; void (*fn)(Cpu *, u32); const u8 *state; } quick[QUICK];
 
 static i32 *slot(u32 a, int make) {
     switch (a >> 24) {
@@ -41,10 +46,13 @@ int recomp_add(const Chunk *c, int nc, const Entry *e, int ne) {
     n_all += nc; n_enter += ne;
     return 1;
 }
+static void page_add(int chunk, int p) { page_list[++n_pages].chunk = chunk; page_list[n_pages].next = page_first[p]; page_first[p] = n_pages; }
 void recomp_init(void) {
-    int refs = 0, n = 0;
+    int refs = 0;
+    n_pages = 0;
     if (!all) recomp_add(chunks, n_chunks, entries, n_entries);
     free(state); free(next); free(page_list);
+    memset(quick, 0, sizeof quick);
     memset(first_iw, 0, sizeof first_iw); memset(first_ew, 0, sizeof first_ew); memset(page_first, 0, sizeof page_first);
     for (int i = 0; i < 8192; i++) if (rom_page[i]) memset(rom_page[i], 0, 2048 * 4);
     state = calloc(n_all + 1, 1);
@@ -55,8 +63,38 @@ void recomp_init(void) {
     for (int i = 0; i < n_all; i++) {
         if (!all[i].bytes) { state[i] = VALID; continue; }
         for (u32 a = all[i].start; a < all[i].end; a += 2) *mark(a) |= 1;
-        for (int p = page_of(all[i].start); p <= page_of(all[i].end - 1); p++) { page_list[++n].chunk = i; page_list[n].next = page_first[p]; page_first[p] = n; }
+        for (int p = page_of(all[i].start); p <= page_of(all[i].end - 1); p++) { page_add(i, p); }
     }
+    room_all = 0; room_pages = refs;
+}
+int recomp_one(Chunk k, u32 addr) {
+    i32 *s = slot(addr & ~1u, 1);
+    int refs = k.bytes ? page_of(k.end - 1) - page_of(k.start) + 1 : 0;
+    if (!s) return 0;
+    if (n_all + 1 >= room_all || n_enter + 1 >= room_all) {     /* gleich fuer viele Platz schaffen */
+        int more = (n_all > n_enter ? n_all : n_enter) + 2048;
+        void *a = realloc(all, (more + 1) * sizeof *all); if (a) all = a;
+        void *b = realloc(enter, (more + 1) * sizeof *enter); if (b) enter = b;
+        void *c = realloc(state, more + 1); if (c) state = c;
+        void *d = realloc(next, (more + 1) * sizeof *next); if (d) next = d;
+        memset(quick, 0, sizeof quick);
+        if (!a || !b || !c || !d) return 0;
+        room_all = more;
+    }
+    if (n_pages + refs > room_pages) {
+        void *a = realloc(page_list, (n_pages + refs + 2049) * sizeof *page_list);
+        if (!a) return 0;
+        page_list = a; room_pages = n_pages + refs + 2048;
+    }
+    all[n_all] = k; state[n_all] = VALID;
+    enter[n_enter] = (Entry){addr, n_all, 0};
+    next[n_enter] = *s; *s = n_enter + 1;
+    if (k.bytes) {
+        for (u32 a = k.start; a < k.end; a += 2) *mark(a) |= 1;
+        for (int p = page_of(k.start); p <= page_of(k.end - 1); p++) page_add(n_all, p);
+    }
+    n_all++; n_enter++;
+    return 1;
 }
 /* Was das Programm schon enthaelt, fuer nachbau.py: Einspruenge ins Modul */
 int recomp_describe(const char *path) {
@@ -167,18 +205,26 @@ void run_frame(void) {
         if (UNLIKELY(pc < 0x4000)) { bios_step(c); continue; }
         code_region(c);
         if (LIKELY(use_translated)) {
+        again:;
+            u32 key = pc | c->t, h = (pc >> 1 ^ pc >> 10) % QUICK;
+            if (LIKELY(quick[h].key == key && *quick[h].state == VALID)) { n_native++; quick[h].fn(c, quick[h].at); continue; }
             i32 *s = slot(pc, 0), e = s ? *s : 0;
             for (u32 want = pc | c->t; e; e = next[e - 1]) {
                 const Entry *q = &enter[e - 1];
                 if ((q->addr & 0x1FFFFFF) != (want & 0x1FFFFFF)) continue;
                 if (state[q->chunk] == VALID || (state[q->chunk] == UNKNOWN && check(q->chunk) == VALID)) break;
             }
-            if (e) { n_native++; all[enter[e - 1].chunk].fn(c, enter[e - 1].at); continue; }
+            if (e) {
+                const Entry *q = &enter[e - 1];
+                quick[h].key = key; quick[h].at = q->at; quick[h].fn = all[q->chunk].fn; quick[h].state = &state[q->chunk];
+                n_native++; quick[h].fn(c, quick[h].at); continue;
+            }
         }
         if (UNLIKELY(!(0x3F6C >> (pc >> 24) & 1) || pc >> 28)) {
             fprintf(stderr, "Sprung ins Leere nach %08x\n", pc);
             m.crashed = 1; continue;
         }
+        if (jit_on && use_translated && jit_try(c)) goto again;
         if (seen_rom) trace(c);
         interpret(c);
     }

@@ -23,6 +23,16 @@ def test_text_arm():
         assert got == want or want == ".word" and got == "cmpeq r1, #0x5"
 
 
+def test_wait_loops():
+    """Nur Schleifen, die in jeder Runde dasselbe tun, duerfen uebersprungen werden"""
+    assert arm.waits([0x8801, 0x2900], 1)                                   # ldrh r1, [r0]; cmp r1, #0
+    assert not arm.waits([0x3801, 0x2800], 1)                               # subs r0, #1: zaehlt
+    assert not arm.waits([0x8001, 0x2900], 1)                               # strh: schreibt
+    assert not arm.waits([0x6800, 0x2800], 1)                               # ldr r0, [r0]: laeuft eine Liste entlang
+    assert arm.waits([0xE5901000, 0xE3510000], 0)
+    assert not arm.waits([0xE4901004, 0xE3510000], 0)                       # ldr r1, [r0], #4: wandert
+
+
 def lz(data):
     out = bytearray(b"\x10" + len(data).to_bytes(3, "little"))
     i = 0

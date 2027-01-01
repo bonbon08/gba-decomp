@@ -30,16 +30,16 @@ Die Werkzeuge holt das Programm beim ersten Mal selbst nach `~/.cache/gbadecomp/
 
 Alles lässt sich umbelegen.
 
-Schafft das Gerät keine 60 Bilder je Sekunde, lässt das Programm Bilder aus, statt das Spiel zu bremsen. Vergrößerung und Kantenglättung sind für die schwachen Geräte zu teuer; auf dem RG350M sind sie fest abgeschaltet.
+Schafft das Gerät keine 60 Bilder je Sekunde, lässt das Programm Bilder aus, statt das Spiel zu bremsen. Vergrößerung (HD) ist für die schwachen Geräte zu teuer und auf dem RG350M fest abgeschaltet. Die Kanten glättet dort der Grafikchip in voller Bildschirmauflösung, ohne dass Bilder verloren gehen; im Menü heißt der Schalter „Kanten glätten“. Gezeigt wird dafür jeweils das vorige Bild, das kostet ein Sechzigstel Sekunde Verzögerung.
 
 ## Spielstände
 
 Speicherstände sind auf allen Geräten gleich aufgebaut. „Export und Import“ im Startmenü (siehe [Mods und Spielstände](MODS.md)) bringt sie vom PC aufs Gerät und zurück.
-Die ZIP-Datei liegt auf der Switch unter `/switch/gbadecomp/`, auf dem RG350M im eigenen Ordner (`HOME`). Dort hinein kommt auch eine Datei zum Importieren.
+Die ZIP-Datei liegt auf der Switch unter `/switch/gbadecomp/`, auf dem RG350M auf der Speicherkarte (`/media/sdcard`), ohne Karte im eigenen Ordner (`HOME`). Dort hinein kommt auch eine Datei zum Importieren.
 
 ## Grenzen
 
-- Weiterlernen geht nur auf dem Pi, wenn dort `python3` und `gcc` installiert sind. Auf RG350M und Switch bleibt der Rest beim Interpreter.
+- Weiterlernen geht auf dem Pi, wenn dort `python3` und `gcc` installiert sind. Der RG350M übersetzt Neues beim Spielen sofort in Maschinencode, ganz ohne Compiler; das gilt bis zum Beenden und entsteht beim nächsten Mal wieder neu. Vorher am PC Gelerntes läuft schneller. Auf der Switch bleibt der Rest beim Interpreter.
 - Geprüft sind Pi und RG350M mit QEMU und den Bibliotheken des Geräts: gleiche Bilder, gleiche Speicherstände wie am PC. Beim RG350M gegen die Bibliotheken von OpenDingux 2022-09-22.
 - Auf einem echten RG350M gemessen (Mario & Luigi, ohne Bildausgabe): rund 10 ms je Bild, für 60 Bilder je Sekunde sind höchstens 16,7 ms erlaubt.
 - Auf einer echten Switch startet das Programm; ausführlich ausprobiert ist es dort nicht. Rückmeldungen sind willkommen.

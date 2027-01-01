@@ -11,6 +11,9 @@
 #include "mods.h"
 #include "perf.h"
 #include "record.h"
+#include "recomp.h"
+#include "film.h"
+#include "gpu.h"
 
 int menu_open, audio_ok, starting;
 static SDL_Texture *font;
@@ -40,13 +43,52 @@ static int glyph(const char **s) {
     return '?' - 32;
 }
 int ui_columns(const char *s) { int n = 0; while (*s) glyph(&s), n++; return n; }
-void ui_text(SDL_Renderer *r, float x, float y, float k, u32 color, const char *s) {
-    SDL_SetTextureColorMod(font, color >> 16, color >> 8, color);
+static void letters(SDL_Renderer *r, float x, float y, float k, const char *s) {
     for (; *s; x += FONT_W * k) {
         SDL_Rect a = {0, glyph(&s) * FONT_H, FONT_W, FONT_H};
         SDL_FRect b = {x, y, FONT_W * k, FONT_H * k};
         SDL_RenderCopyF(r, font, &a, &b);
     }
+}
+#ifdef HANDHELD
+/* Jeder Buchstabe kostet dort ueber 30 Mikrosekunden, eine Hinweiszeile 3 ms je Bild. Deshalb steht jede Zeile fertig in einer Textur */
+static SDL_Texture *ready_text(SDL_Renderer *r, float k, const char *s, int w, int h) {
+    static struct { char s[200]; float k; SDL_Texture *t; u32 used; } keep[96];
+    static u32 now;
+    int old = 0;
+    if (strlen(s) >= sizeof keep->s) return 0;
+    now++;
+    for (int i = 0; i < 96; i++) {
+        if (keep[i].t && keep[i].k == k && !strcmp(keep[i].s, s)) { keep[i].used = now; return keep[i].t; }
+        if (keep[i].used < keep[old].used) old = i;
+    }
+    if (keep[old].t) SDL_DestroyTexture(keep[old].t);
+    SDL_Texture *t = keep[old].t = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, w, h);
+    if (!t) return 0;
+    if (SDL_SetRenderTarget(r, t)) { SDL_DestroyTexture(t); keep[old].t = 0; return 0; }
+    SDL_SetRenderDrawColor(r, 255, 255, 255, 0);
+    SDL_RenderClear(r);
+    SDL_SetTextureColorMod(font, 255, 255, 255);
+    letters(r, 0, 0, k, s);
+    SDL_SetRenderTarget(r, 0);
+    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+    strcpy(keep[old].s, s); keep[old].k = k; keep[old].used = now;
+    return t;
+}
+#endif
+void ui_text(SDL_Renderer *r, float x, float y, float k, u32 color, const char *s) {
+#ifdef HANDHELD
+    int w = (int)(ui_columns(s) * FONT_W * k + 1), h = (int)(FONT_H * k + 1);
+    SDL_Texture *t = *s ? ready_text(r, k, s, w, h) : 0;
+    if (t) {
+        SDL_SetTextureColorMod(t, color >> 16, color >> 8, color);
+        SDL_FRect to = {(int)x, (int)y, w, h};
+        SDL_RenderCopyF(r, t, 0, &to);
+        return;
+    }
+#endif
+    SDL_SetTextureColorMod(font, color >> 16, color >> 8, color);
+    letters(r, x, y, k, s);
 }
 static void fill(SDL_Renderer *r, float x, float y, float w, float h, u32 argb) {
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
@@ -75,7 +117,8 @@ static LinkGame cables[GAMES];
 static int n_cables;
 enum { RECS = 12, R_MODE = 0, R_FILE, R_BACK = R_FILE + RECS, R_N };
 static RecFile recs[RECS];
-static int n_recs, any_recs, rec_drop, rec_ask, rec_pick;
+static int n_recs, any_recs, rec_do, rec_ask, rec_pick;      /* rec_do: was Enter mit einer Aufzeichnung macht */
+enum { REC_PLAY, REC_FILM, REC_EXPORT, REC_DROP, REC_DOES };
 const char *menu_replay(void) { return recs[rec_pick].path; }
 enum { V_EXPORT, V_IMPORT, V_BACK, V_N };
 static char found[16][256];
@@ -98,14 +141,14 @@ static int hidden(int i) {
     if (page == PAGE_NET) return i >= N_GAME + n_games && i < N_BACK;
     if (page == PAGE_LOBBY) return i >= L_FROM && i <= L_START && net_state != NET_HOSTING;
     if (page != PAGE_MAIN) return 0;
-#ifdef NO_LEARN
+#if defined(NO_LEARN) && !defined(HANDHELD)
     if (i == M_LEARN) return 1;
 #endif
 #ifdef __SWITCH__
     if (i == M_FULL) return 1;
 #endif
 #ifdef HANDHELD
-    if (i == M_FULL || i == M_AUDIO || i == M_KEYS2 || i == M_HD || i == M_SMOOTH || i == M_BLEND || i == M_RASTER) return 1;       /* siehe saved_view */
+    if (i == M_FULL || i == M_AUDIO || i == M_KEYS2 || i == M_HD || (i == M_SMOOTH && !gpu_on) || i == M_BLEND || i == M_RASTER) return 1;       /* siehe saved_view */
 #endif
     if (i == M_AUTOKEYS && !set.autofire) return 1;
     if (link_state && (i == M_SAVE || i == M_LOAD || i == M_SLOT)) return 1;                 /* die anderen koennen nicht mit zurueck */
@@ -120,7 +163,7 @@ static void value(int i, char *o, int n) {
     static const char *autokeys[] = {"A", "B", "A und B"};
     const char *yes = "An", *no = "Aus";
     *o = 0;
-    if (page == PAGE_REC) { if (i == R_MODE) snprintf(o, n, "%s", rec_drop ? "löschen" : "abspielen"); else if (i < R_BACK) { rec_clock(recs[i - R_FILE].frames, o, n - 5); strcat(o, " min"); } return; }
+    if (page == PAGE_REC) { if (i == R_MODE) snprintf(o, n, "%s", ((const char *[]){"abspielen", "als MP4", "exportieren", "löschen"})[rec_do]); else if (i < R_BACK) { rec_clock(recs[i - R_FILE].frames, o, n - 5); strcat(o, " min"); } return; }
     if (page == PAGE_START) { if (i == S_CONTINUE) state_label(0, o, n); if (i == S_LOAD) state_label(set.slot, o, n); if (i == S_MODS && mods_active()) snprintf(o, n, "%d an", mods_active()); return; }
     if (page == PAGE_MODS) { if (i < n_mods) snprintf(o, n, "%s", mods[i].problem ? "passt nicht" : mods[i].on ? yes : no); return; }
     if (page == PAGE_SAVES) {
@@ -161,7 +204,7 @@ static void value(int i, char *o, int n) {
     case M_ASPECT: snprintf(o, n, "%s", aspect[set.aspect]); break;
     case M_INTEGER: snprintf(o, n, "%s", set.integer ? yes : no); break;
     case M_HD: snprintf(o, n, pack_scale ? "%dx (Grafikpaket)" : "%dx", pack_scale ? pack_scale : hd); break;
-    case M_SMOOTH: if (smooth) snprintf(o, n, "%dx", smooth); else snprintf(o, n, "%s", no); break;
+    case M_SMOOTH: if (gpu_on) snprintf(o, n, "%s", set.gpu ? yes : no); else if (smooth) snprintf(o, n, "%dx", smooth); else snprintf(o, n, "%s", no); break;
     case M_BLEND: snprintf(o, n, "%s", blend ? yes : no); break;
     case M_LCD: snprintf(o, n, "%s", lcd ? yes : no); break;
     case M_RASTER: snprintf(o, n, "%s", raster ? yes : no); break;
@@ -207,7 +250,13 @@ static int toggle_mod(int i) {
     return DO_NOTHING;
 }
 static int change(int i, int d) {
-    if (page == PAGE_REC) { if (i == R_MODE) rec_drop ^= 1; rec_ask = 0; return DO_NOTHING; }
+    if (page == PAGE_REC) { if (i == R_MODE) {
+            rec_do = (rec_do + d + REC_DOES) % REC_DOES;
+#if defined(HANDHELD) || defined(__SWITCH__)
+            if (rec_do == REC_FILM) rec_do += d;               /* geht nur am PC */
+#endif
+        }
+        rec_ask = 0; return DO_NOTHING; }
     if (page == PAGE_MODS) return i < n_mods ? toggle_mod(i) : DO_NOTHING;
     if (page == PAGE_SAVES) { if (i == V_IMPORT && n_found) found_at = (found_at + d + n_found) % n_found; return DO_NOTHING; }
     if (page == PAGE_START) { if (i == S_LOAD) set.slot = (set.slot - 1 + d + SLOTS) % SLOTS + 1; return DO_NOTHING; }
@@ -225,7 +274,15 @@ static int change(int i, int d) {
         menu_note(rec_auto ? "Kleine Datei mit allen Eingaben; ansehen: Startmenü, Aufzeichnungen." : "");
         return DO_NOTHING;
     case M_START: set.start ^= 1; return DO_NOTHING;
-    case M_LEARN: set.learn ^= 1; menu_note("Gilt ab dem nächsten Start."); return DO_NOTHING;
+    case M_LEARN:
+        set.learn ^= 1;
+#ifdef HANDHELD
+        jit_on = set.learn;
+        menu_note(set.learn ? "Neues wird beim Spielen sofort übersetzt." : "Neues bleibt beim langsamen Interpreter.");
+#else
+        menu_note("Gilt ab dem nächsten Start.");
+#endif
+        return DO_NOTHING;
     case M_FULL: set.fullscreen ^= 1; return DO_WINDOW;
     case M_ASPECT: set.aspect = (set.aspect + d + ASPECT_N) % ASPECT_N; return DO_NOTHING;
     case M_INTEGER: set.integer ^= 1; return DO_NOTHING;
@@ -239,6 +296,7 @@ static int change(int i, int d) {
     case M_LCD: lcd ^= 1; break;
     case M_RASTER: raster ^= 1; if (raster && hd < 3) hd = 4; break;
     case M_SMOOTH: {
+        if (gpu_on) { set.gpu ^= 1; return DO_NOTHING; }
         static const int steps[5] = {0, 2, 4, 8, 16};
         int k = 0;
         while (k < 4 && steps[k] < smooth) k++;
@@ -289,12 +347,20 @@ static void step_who(int dev) { set.off[dev] ^= 1; }
 /* belegte Taste oder Knopf in Zeile i, Spalte s */
 static Bind *bind_at(int i, int s) { return page == PAGE_KEYS2 ? s ? 0 : &set.key2[i] : table() ? &table()[i][s] : 0; }
 static void mods_page(void) { open_page(PAGE_MODS); *note = 0; }
-static void rec_page(void) { n_recs = rec_list(recs, RECS); rec_drop = rec_ask = 0; open_page(PAGE_REC); sel = n_recs ? R_FILE : R_BACK; }
+static void rec_page(void) { n_recs = rec_list(recs, RECS); rec_do = rec_ask = 0; open_page(PAGE_REC); sel = n_recs ? R_FILE : R_BACK; }
 static void saves_page(void) { n_found = saves_find(found, 16); found_at = 0; open_page(PAGE_SAVES); can_continue = state_exists(0); }
 /* Datei ins Fenster gezogen: Spielstaende oder ein Mod. Liefert DO_RELOAD, wenn das Spiel neu geladen werden muss */
 int menu_drop(const char *path) {
     char what[120], text[200];
     if (!starting) return DO_NOTHING;
+    size_t len = strlen(path);
+    if (len > 9 && !strcmp(path + len - 9, ".aufnahme")) {
+        const char *err = rec_import(path);
+        any_recs = rec_list(0, 0);
+        if (!err) rec_page();
+        menu_note(err ? err : "Aufzeichnung übernommen.");
+        return DO_NOTHING;
+    }
     if (is_saves(path)) {
         const char *err = saves_import(path, what, sizeof what);
         saves_page();
@@ -326,11 +392,21 @@ static int enter(void) {
         if (sel == R_BACK) return back();
         if (sel == R_MODE) return change(sel, 1);
         rec_pick = sel - R_FILE;
-        if (!rec_drop) { settings_save(); return DO_REPLAY; }
+        if (rec_do == REC_PLAY) { settings_save(); return DO_REPLAY; }
+        if (rec_do == REC_EXPORT || rec_do == REC_FILM) {
+            char name[200], text[300];
+            const char *err = 0;
+            if (rec_do == REC_EXPORT) err = rec_export(recs[rec_pick].path, name, sizeof name);
+            else if (film_busy()) err = "Es entsteht schon ein Film, bitte warten.";
+            else if (!film_start(recs[rec_pick].path, name, sizeof name)) err = "Film ging nicht.";
+            if (err) snprintf(text, sizeof text, "%s", err); else snprintf(text, sizeof text, rec_do == REC_FILM ? "Film entsteht: %.150s" : "Liegt in %.150s", name);
+            menu_note(text);
+            return DO_NOTHING;
+        }
         if (rec_ask != sel) { rec_ask = sel; menu_note("Noch einmal, dann wird diese Aufzeichnung gelöscht."); return DO_NOTHING; }
         remove(recs[rec_pick].path);
         rec_page();
-        rec_drop = n_recs > 0;
+        rec_do = n_recs ? REC_DROP : REC_PLAY;
         return DO_NOTHING;
     }
     if (page == PAGE_SAVES) {
@@ -579,7 +655,7 @@ void menu_draw(SDL_Renderer *r) {
             }
         }
     }
-    const char *help = typing ? "Adresse des Gastgebers tippen · Enter: verbinden · Esc" : page == PAGE_REC ? (rec_drop ? "Enter löscht · oben umschalten" : "Enter: abspielen · oben umschalten") : page == PAGE_LINK ? (link_state == LINK_ON ? "Jetzt im Spiel den Mehrspielermodus wählen." : link_state ? "Das Spiel läuft so lange weiter." : "Das andere Spiel braucht ebenfalls " MENU_KEY ", Linkkabel") : page == PAGE_MODS ? (n_mods ? "Enter: an/aus · weitere ins Fenster ziehen" : "Mod (Ordner oder ZIP) ins Fenster ziehen") : page == PAGE_SAVES ? "ZIP geht auch direkt ins Fenster" : page == PAGE_START ? "Pfeile: wählen · Enter: los" : page == PAGE_NET ? (n_games ? "Pfeile: wählen · Enter · Esc: zurück" : "Suche Spiele im eigenen Netz ...")
+    const char *help = typing ? "Adresse des Gastgebers tippen · Enter: verbinden · Esc" : page == PAGE_REC ? ((const char *[]){"Enter: abspielen · oben umschalten", "Enter macht einen Film · oben umschalten", "Enter exportiert · oben umschalten", "Enter löscht · oben umschalten"})[rec_do] : page == PAGE_LINK ? (link_state == LINK_ON ? "Jetzt im Spiel den Mehrspielermodus wählen." : link_state ? "Das Spiel läuft so lange weiter." : "Das andere Spiel braucht ebenfalls " MENU_KEY ", Linkkabel") : page == PAGE_MODS ? (n_mods ? "Enter: an/aus · weitere ins Fenster ziehen" : "Mod (Ordner oder ZIP) ins Fenster ziehen") : page == PAGE_SAVES ? "ZIP geht auch direkt ins Fenster" : page == PAGE_START ? "Pfeile: wählen · Enter: los" : page == PAGE_NET ? (n_games ? "Pfeile: wählen · Enter · Esc: zurück" : "Suche Spiele im eigenen Netz ...")
         : page == PAGE_LOBBY ? (net_state == NET_HOSTING ? "Mitspieler starten dasselbe Spiel und treten bei." : "Der Gastgeber startet das Spiel.") : capture ? (page != PAGE_PAD ? "Gewünschte Taste drücken · F12 bricht ab" : "Knopf drücken oder Stick bewegen · Esc bricht ab")
         : page == PAGE_WHO ? "Links/rechts: an oder aus · Esc: zurück" : page == PAGE_MAIN ? "Pfeile: wählen und ändern · Enter · " MENU_KEY ": zurück ins Spiel" : "Enter: neu belegen · Entf: leeren · Esc: zurück";
     const char *line = *note ? note : help;

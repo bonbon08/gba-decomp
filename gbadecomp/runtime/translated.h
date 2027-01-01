@@ -19,6 +19,15 @@
 #define WAIT(n) c->left -= (n)
 /* Jeder genommene Sprung ist eine Stelle, an der Ereignisse eintreten duerfen; genauso haelt es der Interpreter */
 #define GOTO(to, label) do { c->left -= c->fj; if (UNLIKELY(c->left <= 0)) { c->pc = to; return; } goto label; } while (0)
+/* Kurze Schleife, die nur liest und auf ein Ereignis wartet: jede Runde gleicht der vorigen, also alle bis auf die letzte in einem Schritt.
+   Danach steht alles so da, als waere jede einzeln gelaufen. idle: Takte bei der vorigen Runde, 0: noch keine */
+#define IDLE(to, label) do { \
+        c->left -= c->fj; \
+        if (UNLIKELY(c->left <= 0)) { c->pc = to; return; } \
+        if (idle > c->left && !time_read) c->left -= (c->left - 1) / (idle - c->left) * (idle - c->left); \
+        idle = c->left; time_read = 0; \
+        goto label; \
+    } while (0)
 #define LEAVE(to) do { c->left -= c->fj; c->pc = to; return; } while (0)
 #define LEAVE_X(to) do { u32 x_ = (to); c->t = x_ & 1; c->left -= c->fj; c->pc = x_ & (x_ & 1 ? ~1u : ~3u); return; } while (0)
 #define SWI(n, back) do { c->left -= c->fj; c->pc = back; swi(c, n); return; } while (0)

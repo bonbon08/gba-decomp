@@ -22,7 +22,7 @@ Beides ist ab Werk aus. Eingeschaltet wird es in den Einstellungen (F12), in der
 „Bewegungen aufzeichnen“ unter „Spiel“, oder `--rec`. Solange die Option an ist, bekommt jedes Spiel eine eigene Datei. Sie enthält kein Video, sondern den Zustand am Anfang und danach nur die Änderungen von Tasten, Joystick und Maus.
 Zufälliges Spielen über gut drei Minuten brauchte bei zwei Modulen je rund 4 KB.
 
-Zum Ansehen im Startmenü „Aufzeichnungen“ wählen, der Eintrag erscheint mit der ersten Aufzeichnung. Die Laufzeit rechnet das Spiel dann mit den gespeicherten Eingaben noch einmal. Währenddessen sind eigene Eingaben, Speichern und Laden gesperrt; F12 hält an, der Zeitraffer geht. Eigene Spielstände bleiben unberührt. Zum Löschen oben auf „löschen“ umschalten.
+Zum Ansehen im Startmenü „Aufzeichnungen“ wählen, der Eintrag erscheint mit der ersten Aufzeichnung. Die Laufzeit rechnet das Spiel dann mit den gespeicherten Eingaben noch einmal. Währenddessen sind eigene Eingaben, Speichern und Laden gesperrt; F12 hält an, der Zeitraffer geht. Eigene Spielstände bleiben unberührt. Oben wird umgeschaltet, was Enter macht: abspielen, als MP4 (nur am PC), exportieren oder löschen.
 
 ```sh
 spiel spiel.gba --capture lauf.aufnahme                       # in diese Datei aufzeichnen
@@ -30,14 +30,25 @@ spiel spiel.gba --replay lauf.aufnahme                        # im Fenster abspi
 spiel spiel.gba --replay lauf.aufnahme --frames 999999        # ohne Fenster nachrechnen, meldet Abweichungen
 ```
 
-Ein Video lässt sich später daraus machen, auch in höherer Auflösung als beim Spielen:
+## Vom Gerät auf den PC
+
+1. Auf dem Gerät im Startmenü „Aufzeichnungen“, oben „exportieren“ wählen, dann die Aufzeichnung.
+2. Die Datei liegt auf dem RG350M direkt auf der Speicherkarte (`/media/sdcard`, ohne Karte im eigenen Ordner), auf der Switch unter `/switch/gbadecomp/`, am PC unter Downloads.
+3. Am PC die Datei auf das Spielfenster ziehen. Sie steht dann in der Liste.
+
+## Film als MP4
+
+Am PC entsteht aus jeder Aufzeichnung ein Film mit Ton, auch in höherer Auflösung als beim Spielen. Nötig ist `ffmpeg`.
+
+- Im Startmenü unter „Aufzeichnungen“ oben „als MP4“ wählen. Der Film entsteht im Hintergrund und liegt danach unter Downloads, mindestens vierfach vergrößert. Wer das Spiel vorher schließt, bricht ihn ab.
+- In der Oberfläche: „Aufzeichnung als MP4 …“.
+- Ohne Fenster:
 
 ```sh
-spiel spiel.gba --replay lauf.aufnahme --hd 4 --frames 999999 --shots bilder --every 1 --wav ton.wav
-ffmpeg -framerate 59.73 -pattern_type glob -i 'bilder/*.ppm' -i ton.wav -pix_fmt yuv420p film.mp4
+spiel spiel.gba --replay lauf.aufnahme --film lauf.mp4 --hd 4
 ```
 
-Die Bilder brauchen viel Platz; für lange Läufe ist es einfacher, die Wiedergabe im Fenster mit OBS aufzunehmen.
+Meldet das Programm eine Abweichung, zeigt der Film ab dort nicht mehr genau dasselbe wie damals. Am besten Gerät und PC mit derselben Fassung bauen.
 
 ## Gut zu wissen
 

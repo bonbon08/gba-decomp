@@ -137,7 +137,10 @@ const char *saves_import(const char *path, char *what, int max) {
     return err;
 }
 /* -- wohin damit? ------------------------------------------------------ */
-static void downloads(char *out, int max) {
+void export_folder(char *out, int max) {
+#ifdef HANDHELD                                /* auf die Speicherkarte, von dort kommt man am PC heran */
+    if (!access("/media/sdcard", W_OK)) { snprintf(out, max, "/media/sdcard"); return; }
+#endif
     const char *home = getenv("HOME"), *cfg = getenv("XDG_CONFIG_HOME");
     char p[1000], line[1000];
     struct stat st;
@@ -153,7 +156,7 @@ static void downloads(char *out, int max) {
     if (f) fclose(f);
     if (stat(out, &st) || !S_ISDIR(st.st_mode)) snprintf(out, max, "%s", home);
 }
-static void short_name(char *out, int max) {
+void short_name(char *out, int max) {
     const char *s = title();
     int n = 0;
     for (; *s && n < max - 1 && n < 40; s++) { int ok = (*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z'); if (ok) out[n++] = *s; else if (n && out[n - 1] != '_') out[n++] = '_'; }
@@ -162,7 +165,7 @@ static void short_name(char *out, int max) {
 int saves_default_path(char *out, int max) {
     char dir[900], name[60], when[40];
     time_t t = time(0);
-    downloads(dir, sizeof dir);
+    export_folder(dir, sizeof dir);
     short_name(name, sizeof name);
     strftime(when, sizeof when, "%Y-%m-%d_%H%M%S", localtime(&t));
     return snprintf(out, max, "%s/%s_Spielstaende_%s.zip", dir, name, when) < max;
@@ -183,7 +186,7 @@ static int named(const struct dirent *e) {
 }
 int saves_find(char list[][256], int most) {      /* nur die Namen; der Ordner ist der aus saves_default_path() */
     struct dirent **e;
-    downloads(find_dir, sizeof find_dir);
+    export_folder(find_dir, sizeof find_dir);
     int n = scandir(find_dir, &e, named, newer), k = 0;
     for (int i = 0; i < n; i++) { if (k < most) snprintf(list[k++], 256, "%s", e[i]->d_name); free(e[i]); }
     if (n >= 0) free(e);

@@ -10,6 +10,7 @@ u8 code_iw[0x4000], code_ew[0x20000];
 /* Takte je Bereich, getrennt nach Art; [1]: der laufende Code liegt im Modul */
 enum { L16, L32, S16, S32, Q32, KINDS };
 static i8 cost[2][KINDS][16];
+static const i8 (*costs)[16] = cost[0];         /* die Haelfte fuer den laufenden Code */
 static i8 fetch_s[2][16], fetch_j[2][16];       /* [Thumb] */
 void costs_update(void) {
     static const int first[4] = {4, 3, 2, 8};
@@ -38,16 +39,17 @@ void costs_update(void) {
 }
 void code_region(Cpu *c) {
     u32 r = c->pc >> 24 & 15;
-    c->rom = r >= 8 && r < 14;
+    c->rom = r >= 8 && r < 14; costs = cost[c->rom];
     c->fs = fetch_s[c->t][r]; c->fj = fetch_j[c->t][r]; c->lit = cost[c->rom][L32][r];
 }
 i32 access_cost(u32 a, int wide, int seq) { (void)wide; return cost[m.cpu.rom][seq ? Q32 : S32][a >> 24 & 15]; }
-#define COST(k) (c->left -= cost[c->rom][k][a >> 24 & 15])
+#define COST(k) (c->left -= costs[k][a >> 24 & 15])
+u32 pal_dirty = ~0u, oam_dirty = 1, time_read;
 
 static inline u32 vram_at(u32 a) { a &= 0x1FFFF; return a >= 0x18000 ? a - 0x8000 : a; }
 #define G16(p) (*(u16 *)(p))
 #define G32(p) (*(u32 *)(p))
-static int is_eeprom(u32 a) { return a >> 24 == 13 && m.save_type == SAVE_EEPROM && (rom_size <= 0x1000000 || (a & 0xFFFFFF) >= 0xFFFF00); }
+static int is_eeprom(u32 a) { time_read = 1; return a >> 24 == 13 && m.save_type == SAVE_EEPROM && (rom_size <= 0x1000000 || (a & 0xFFFFFF) >= 0xFFFF00); }
 
 u32 rd32(u32 a) {
     a &= ~3u;
@@ -61,7 +63,7 @@ u32 rd32(u32 a) {
     case 7: return G32(m.oam + (a & 0x3FC));
     case 13: if (is_eeprom(a)) return eeprom_read();        /* faellt durch */
     case 8: case 9: case 10: case 11: case 12: return G32(rom + (a & 0x1FFFFFC));
-    case 14: case 15: return save_read(a) * 0x01010101u;
+    case 14: case 15: time_read = 1; return save_read(a) * 0x01010101u;
     default: return 0;
     }
 }
@@ -77,12 +79,12 @@ u32 rd16(u32 a) {
     case 7: return G16(m.oam + (a & 0x3FE));
     case 13: if (is_eeprom(a)) return eeprom_read();        /* faellt durch */
     case 8: case 9: case 10: case 11: case 12: return G16(rom + (a & 0x1FFFFFE));
-    case 14: case 15: return save_read(a) * 0x0101;
+    case 14: case 15: time_read = 1; return save_read(a) * 0x0101;
     default: return 0;
     }
 }
 u32 rd8(u32 a) {
-    if (a >> 25 == 7) return save_read(a);
+    if (a >> 25 == 7) { time_read = 1; return save_read(a); }
     return rd16(a) >> (a & 1) * 8 & 255;
 }
 void wr32(u32 a, u32 v) {
@@ -91,9 +93,9 @@ void wr32(u32 a, u32 v) {
     switch (a >> 24) {
     case 2: o = a & 0x3FFFC; if (UNLIKELY(G16(code_ew + (o >> 1)))) code_written(0x02000000 | o, 4); G32(m.ewram + o) = v; return;
     case 3: o = a & 0x7FFC; if (UNLIKELY(G16(code_iw + (o >> 1)))) code_written(0x03000000 | o, 4); G32(m.iwram + o) = v; return;
-    case 5: G32(m.pal + (a & 0x3FC)) = v; return;
+    case 5: G32(m.pal + (a & 0x3FC)) = v; pal_dirty |= 1u << (a >> 5 & 31); return;
     case 6: G32(m.vram + vram_at(a)) = v; return;
-    case 7: G32(m.oam + (a & 0x3FC)) = v; return;
+    case 7: G32(m.oam + (a & 0x3FC)) = v; oam_dirty = 1; return;
     case 14: case 15: save_write(a, v & 255); return;
     default: wr16(a, v & 0xFFFF); wr16(a + 2, v >> 16);
     }
@@ -105,9 +107,9 @@ void wr16(u32 a, u32 v) {
     case 2: o = a & 0x3FFFE; if (UNLIKELY(code_ew[o >> 1])) code_written(0x02000000 | o, 2); G16(m.ewram + o) = v; return;
     case 3: o = a & 0x7FFE; if (UNLIKELY(code_iw[o >> 1])) code_written(0x03000000 | o, 2); G16(m.iwram + o) = v; return;
     case 4: io_write(a, v & 0xFFFF); return;
-    case 5: G16(m.pal + (a & 0x3FE)) = v; return;
+    case 5: G16(m.pal + (a & 0x3FE)) = v; pal_dirty |= 1u << (a >> 5 & 31); return;
     case 6: G16(m.vram + vram_at(a)) = v; return;
-    case 7: G16(m.oam + (a & 0x3FE)) = v; return;
+    case 7: G16(m.oam + (a & 0x3FE)) = v; oam_dirty = 1; return;
     case 8: if (a >= 0x080000C4 && a <= 0x080000C8) gpio_write(a, v & 0xFFFF); return;
     case 13: if (is_eeprom(a)) eeprom_write(v & 1); return;
     case 14: case 15: save_write(a, v & 255); return;
@@ -128,7 +130,7 @@ void wr8(u32 a, u32 v) {
         io_write(a & ~1u, a & 1 ? (old & 255) | v << 8 : (old & 0xFF00) | v);
         return;
     }
-    case 5: G16(m.pal + (a & 0x3FE)) = v * 0x101; return;
+    case 5: G16(m.pal + (a & 0x3FE)) = v * 0x101; pal_dirty |= 1u << (a >> 5 & 31); return;
     case 6: o = vram_at(a & ~1u); if (o < ((m.io[0] & 7) >= 3 ? 0x14000u : 0x10000u)) G16(m.vram + o) = v * 0x101; return;
     case 14: case 15: save_write(a, v); return;
     }
@@ -139,12 +141,30 @@ u32 ld32(Cpu *c, u32 a) {
     u32 v = a >> 24 == 3 ? G32(m.iwram + (a & 0x7FFC)) : a >> 24 == 8 ? G32(rom + (a & 0xFFFFFC)) : rd32(a);
     return a & 3 ? ror(v, (a & 3) * 8) : v;
 }
-u32 ld16(Cpu *c, u32 a) { COST(L16); u32 v = a >> 24 == 2 ? G16(m.ewram + (a & 0x3FFFE)) : rd16(a); return a & 1 ? ror(v, 8) : v; }
-u32 ld8(Cpu *c, u32 a) { COST(L16); return a >> 24 == 2 ? m.ewram[a & 0x3FFFF] : rd8(a); }
-u32 lds16(Cpu *c, u32 a) { COST(L16); return a & 1 ? (u32)(i32)(i8)rd8(a) : (u32)(i32)(i16)rd16(a); }
-u32 lds8(Cpu *c, u32 a) { COST(L16); return (u32)(i32)(i8)rd8(a); }
-void st32(Cpu *c, u32 a, u32 v) { COST(S32); wr32(a, v); }
-void st16(Cpu *c, u32 a, u32 v) { COST(S16); wr16(a, v); }
+/* Arbeitsspeicher und Modul ohne Umweg, alles andere ueber rd16 und wr16 */
+static inline u32 half(u32 a) {
+    u32 k = a >> 24;
+    return k == 2 ? G16(m.ewram + (a & 0x3FFFE)) : k == 3 ? G16(m.iwram + (a & 0x7FFE)) : k == 8 ? G16(rom + (a & 0xFFFFFE)) : rd16(a);
+}
+static inline u32 byte(u32 a) {
+    u32 k = a >> 24;
+    return k == 2 ? m.ewram[a & 0x3FFFF] : k == 3 ? m.iwram[a & 0x7FFF] : k == 8 ? rom[a & 0xFFFFFF] : rd8(a);
+}
+u32 ld16(Cpu *c, u32 a) { COST(L16); u32 v = half(a); return a & 1 ? ror(v, 8) : v; }
+u32 ld8(Cpu *c, u32 a) { COST(L16); return byte(a); }
+u32 lds16(Cpu *c, u32 a) { COST(L16); return a & 1 ? (u32)(i32)(i8)byte(a) : (u32)(i32)(i16)half(a); }
+u32 lds8(Cpu *c, u32 a) { COST(L16); return (u32)(i32)(i8)byte(a); }
+void st32(Cpu *c, u32 a, u32 v) {
+    COST(S32);
+    if (a >> 24 == 3 && !G16(code_iw + ((a & 0x7FFC) >> 1))) G32(m.iwram + (a & 0x7FFC)) = v;
+    else wr32(a, v);
+}
+void st16(Cpu *c, u32 a, u32 v) {
+    COST(S16);
+    if (a >> 24 == 3 && !code_iw[(a & 0x7FFE) >> 1]) G16(m.iwram + (a & 0x7FFE)) = v;
+    else if (a >> 24 == 2 && !code_ew[(a & 0x3FFFE) >> 1]) G16(m.ewram + (a & 0x3FFFE)) = v;
+    else wr16(a, v);
+}
 void st8(Cpu *c, u32 a, u32 v) { COST(S16); wr8(a, v); }
 
 u8 *ram_at(u32 a, u32 n) {

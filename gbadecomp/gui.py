@@ -108,6 +108,9 @@ class Game:
         return [str(self.exe), f"{self.exe}.gba", *(["--profile", str(self.profile)] if self.profile else []), *(["--pack", str(self.pack)] if pack else []),
                 *options.args(), *(["--dump-gfx", str(self.dump)] if dump else [])]
 
+    def film(self, rec: Path, out: Path, options: Options, pack: bool = False) -> list[str]:
+        return [*self.play(options, pack), "--replay", str(rec), "--film", str(out)]
+
     def bundle(self, out: Path, options: Options, pack: bool = False, target: str = "") -> list[str]:
         if target:                                                  # Vergroessern ist fuer die kleinen Geraete zu teuer
             options = replace(options, hd=1, aa=0, blend=False, raster=False)
@@ -335,13 +338,15 @@ class Window(QMainWindow):
         form.addRow(self.record)
         self.play_button = button("Spiel starten", self.play)
         self.play_note = hint("Wurden im Spiel mit F12 eigene Bildeinstellungen gespeichert, gehen sie diesen vor.")
-        lay.addWidget(group("2. Einstellen und spielen", form, row(self.play_button), self.play_note))
+        self.film_button = button("Aufzeichnung als MP4 …", self.film, "Macht aus einer Aufzeichnung (.aufnahme), auch vom RG350M oder der Switch, einen Film mit Ton. "
+                                  "Es gelten die Einstellungen oben; bei „Original“ wird vierfach vergrößert. Braucht ffmpeg.")
+        lay.addWidget(group("2. Einstellen und spielen", form, row(self.play_button, self.film_button), self.play_note))
 
         self.bundle_button = button("Programmdatei bauen …", self.bundle)
         self.target = QComboBox()
         for text, name in (("diesen PC", ""), ("Raspberry Pi (32 Bit)", "pi"), ("RG350M", "rg350"), ("Nintendo Switch (Homebrew)", "switch")):
             self.target.addItem(text, name)
-        self.target.setToolTip("Voraussetzungen und Bedienung: docs/DEVICES.md. Vergrößerung und Kantenglättung bleiben auf den Geräten aus.")
+        self.target.setToolTip("Voraussetzungen und Bedienung: docs/DEVICES.md. Vergrößerung bleibt auf den Geräten aus, die Kanten glättet auf dem RG350M der Grafikchip.")
         lay.addWidget(group("3. Alles in eine Datei packen", hint("Modul, Profil, Einstellungen und SDL in einem Programm. Beim ersten Mal wird SDL geladen und gebaut. "
                             "Die Datei enthält das Spiel und darf nicht weitergegeben werden."), row(QLabel("Für:"), self.target, self.bundle_button)))
         lay.addStretch(1)
@@ -544,6 +549,7 @@ class Window(QMainWindow):
         has_pack = ready and g.pack.is_file()
         self.use_pack.setEnabled(has_pack)
         self.play_button.setEnabled(idle and built)
+        self.film_button.setEnabled(idle and built)
         self.bundle_button.setEnabled(idle and built and n > 0)
 
         orig = ready and g.dump.is_file()
@@ -593,6 +599,15 @@ class Window(QMainWindow):
 
     def play(self) -> None:
         self.run([self.game.play(self.options(), self.with_pack())], "Spiel läuft")
+
+    def film(self) -> None:
+        own = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "gbadecomp/aufnahmen"
+        path, _ = QFileDialog.getOpenFileName(self, "Aufzeichnung wählen", str(own if own.is_dir() else Path.home()), "Aufzeichnungen (*.aufnahme)")
+        if not path:
+            return
+        out, _ = QFileDialog.getSaveFileName(self, "Film speichern", str(self.game.folder / f"{Path(path).stem}.mp4"), "Film (*.mp4)")
+        if out:
+            self.run([self.game.film(Path(path), Path(out if out.endswith(".mp4") else f"{out}.mp4"), self.options(), self.with_pack())], "Mache den Film")
 
     def bundle(self) -> None:
         name = folder_name(self.info.get("name") or self.game.module.stem) + "_komplett"

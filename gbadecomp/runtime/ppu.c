@@ -6,45 +6,107 @@
 #define IO(a) m.io[(a) >> 1]
 #define CLEAR 0x8000u
 #define MAXW (SCREEN_W * MAX_HD)
+#ifdef HANDHELD                         /* ein Kern; und jeder Zugriff auf eine Threadvariable geht dort ueber eine Ausnahme im Kernel */
+#define EACH_THREAD
+#else
+#define EACH_THREAD _Thread_local
+#endif
+typedef u32 __attribute__((may_alias)) Pair;           /* zwei Punkte auf einmal */
 int hd = 1, screen_hd = 1, hd_limit = MAX_HD;
 u8 screen_fine[SCREEN_H];              /* 0: von dieser Zeile stehen nur SCREEN_W Punkte in screen, 1: alle S * S * SCREEN_W */
-u16 screen[SCREEN_H * MAX_HD * SCREEN_W * MAX_HD];
-static _Thread_local u16 bg[4][MAXW], obj[MAXW];
-static u16 flat[4][SCREEN_W];
-static _Thread_local u8 obj_at[MAXW], obj_win[MAXW], win[MAXW];      /* obj_at: Rang, 4 = halbdurchsichtig, 8 = vorhanden */
+u16 screen[SCREEN_H * MAX_HD * SCREEN_W * MAX_HD] __attribute__((aligned(8)));
+static EACH_THREAD u16 bg[4][MAXW] __attribute__((aligned(8))), obj[MAXW];
+static u16 flat[4][SCREEN_W] __attribute__((aligned(8)));
+static EACH_THREAD u8 obj_at[MAXW] __attribute__((aligned(8))), obj_win[MAXW], win[MAXW] __attribute__((aligned(8)));      /* obj_at: Rang, 4 = halbdurchsichtig, 8 = vorhanden */
 
 static u8 blank[4];                     /* in flat steht nur Durchsichtiges */
-static _Thread_local int obj_from, obj_to, obj_ranks, obj_semi;      /* was obj_line hinterlaesst: Spalten, Raenge (Bits), Halbdurchsichtiges */
+static EACH_THREAD int obj_from, obj_to, obj_ranks, obj_semi;      /* was obj_line hinterlaesst: Spalten, Raenge (Bits), Halbdurchsichtiges */
 
 static u16 color(int i) { return ((u16 *)m.pal)[i] & 0x7FFF; }
+/* Palette zum Malen: Farbe 0 ist durchsichtig, in banks die erste jeder Sechzehnergruppe */
+static u16 banks[512], deeps[512];
+static void colors_update(void) {
+    u32 d = pal_dirty;
+    pal_dirty = 0;
+    for (int k = 0; d; k++, d >>= 1) if (d & 1) {
+        const u16 *p = (u16 *)m.pal + k * 16;
+        for (int i = 0; i < 16; i++) banks[k * 16 + i] = deeps[k * 16 + i] = p[i] & 0x7FFF;
+        banks[k * 16] = CLEAR;
+        if (!(k & 15)) deeps[k * 16] = CLEAR;
+    }
+}
 static void text_line(int n, int y, u16 *o) {
     u32 ctl = IO(8 + 2 * n), size = ctl >> 14, chars = (ctl >> 2 & 3) << 14, map = (ctl >> 8 & 31) << 11, deep = ctl >> 7 & 1, sx = IO(0x10 + 4 * n) & 511;
     if (ctl & 64) y -= y % ((IO(0x4C) >> 4 & 15) + 1);
     u32 Y = (y + IO(0x12 + 4 * n)) & (size & 2 ? 511 : 255);
     u32 row = map + (Y >> 3 & 31) * 64 + (Y >> 8 ? size == 3 ? 0x1000 : 0x800 : 0);
-    int some = 0;
-    for (int x = -(int)(sx & 7); x < SCREEN_W; x += 8) {
-        u32 X = (x + sx) & (size & 1 ? 511 : 255), e = *(u16 *)(m.vram + ((row + (X >> 3 & 31) * 2 + (X >> 8 ? 0x800 : 0)) & 0xFFFF));
-        u32 line = e & 0x800 ? 7 - (Y & 7) : Y & 7, at = chars + (e & 1023) * (deep ? 64 : 32) + line * (deep ? 8 : 4);
-        int f = e >> 10 & 1;
-        if (at >= 0x10000) { for (int i = 0; i < 8; i++) if ((u32)(x + i) < SCREEN_W) o[x + i] = CLEAR; continue; }
-        const u8 *p = m.vram + at;
+    int some = 0, tall = deep ? 8 : 4, mask = size & 1 ? 63 : 31;
+    u32 col = sx >> 3 & mask, down = Y & 7;
+    for (int x = -(int)(sx & 7); x < SCREEN_W; x += 8, col = (col + 1) & mask) {
+        u32 e = *(u16 *)(m.vram + ((row + (col & 31) * 2 + (col >> 5 << 11)) & 0xFFFF)), at = chars + ((e & 1023) << (deep ? 6 : 5)) + (e & 0x800 ? 7 - down : down) * tall;
         int whole = x >= 0 && x <= SCREEN_W - 8;
         u16 part[8], *q = whole ? o + x : part;
-        u32 lo = *(u32 *)p, hi = deep ? *(u32 *)(p + 4) : 0;
+        const u8 *p = m.vram + at;
+        u32 lo = at < 0x10000 ? *(u32 *)p : 0, hi = deep && at < 0x10000 ? *(u32 *)(p + 4) : 0;
         if (!(lo | hi)) for (int i = 0; i < 8; i++) q[i] = CLEAR;
         else {
-            const u16 *pal = (u16 *)m.pal + (deep ? 0 : (e >> 12) * 16);
-            int k = f ? 7 : 0, step = f ? -1 : 1;
             some = 1;
-            if (deep) for (int i = 0; i < 8; i++, k += step) { u32 c = p[i]; q[k] = c ? pal[c] & 0x7FFF : CLEAR; }
-            else for (int i = 0; i < 8; i++, k += step, lo >>= 4) { u32 c = lo & 15; q[k] = c ? pal[c] & 0x7FFF : CLEAR; }
+            if (deep) {
+                if (e & 0x400) for (int i = 0; i < 8; i++) q[7 - i] = deeps[p[i]];
+                else for (int i = 0; i < 8; i++) q[i] = deeps[p[i]];
+            } else {
+                const u16 *l = banks + (e >> 12) * 16;
+                if (e & 0x400) {
+                    q[7] = l[lo & 15]; q[6] = l[lo >> 4 & 15]; q[5] = l[lo >> 8 & 15]; q[4] = l[lo >> 12 & 15];
+                    q[3] = l[lo >> 16 & 15]; q[2] = l[lo >> 20 & 15]; q[1] = l[lo >> 24 & 15]; q[0] = l[lo >> 28];
+                } else {
+                    q[0] = l[lo & 15]; q[1] = l[lo >> 4 & 15]; q[2] = l[lo >> 8 & 15]; q[3] = l[lo >> 12 & 15];
+                    q[4] = l[lo >> 16 & 15]; q[5] = l[lo >> 20 & 15]; q[6] = l[lo >> 24 & 15]; q[7] = l[lo >> 28];
+                }
+            }
         }
         if (!whole) for (int i = 0; i < 8; i++) if ((u32)(x + i) < SCREEN_W) o[x + i] = part[i];
     }
     blank[n] = !some;
     int mh = (IO(0x4C) & 15) + 1;
     if (ctl & 64 && mh > 1) for (int x = 0; x < SCREEN_W; x++) o[x] = o[x - x % mh];
+}
+/* Dieselbe Zeile gleich ins Bild, nur die Spalten von `from` bis `to`: Leeres kostet nichts, volle Kacheln brauchen keine Pruefung je Punkt */
+static void text_over(int n, int y, u16 *out, int from, int to) {
+    u32 ctl = IO(8 + 2 * n), size = ctl >> 14, chars = (ctl >> 2 & 3) << 14, deep = ctl >> 7 & 1, sx = IO(0x10 + 4 * n) & 511;
+    u32 Y = (y + IO(0x12 + 4 * n)) & (size & 2 ? 511 : 255), down = Y & 7;
+    const u8 *map = m.vram + ((ctl >> 8 & 31) << 11) + (Y >> 3 & 31) * 64;
+    u32 far = Y >> 8 ? size == 3 ? 0x1000 : 0x800 : 0, mask = size & 1 ? 63 : 31;
+    int x = from - (int)((from + sx) & 7);
+    if (map + far + 0x840 > m.vram + 0x10000) map = 0;          /* Karte laeuft ueber das Ende hinaus: selten, dann einzeln */
+    else map += far;
+    u32 row = ((ctl >> 8 & 31) << 11) + (Y >> 3 & 31) * 64 + far;
+    for (u32 col = (x + sx) >> 3 & mask; x < to; x += 8, col = (col + 1) & mask) {
+        u32 at = (col & 31) * 2 + (col >> 5 << 11), e = map ? *(const u16 *)(map + at) : *(u16 *)(m.vram + ((row + at) & 0xFFFF));
+        u32 line = e & 0x800 ? 7 - down : down;
+        int whole = x >= from && x + 8 <= to;
+        if (deep) {
+            at = chars + ((e & 1023) << 6) + line * 8;
+            if (at >= 0x10000) continue;
+            const u8 *p = m.vram + at;
+            if (!(*(u32 *)p | *(u32 *)(p + 4))) continue;
+            int f = e & 0x400 ? 7 : 0;
+            for (int i = 0; i < 8; i++) { int X = x + (i ^ f); if (p[i] && X >= from && X < to) out[X] = deeps[p[i]]; }
+            continue;
+        }
+        at = chars + ((e & 1023) << 5) + line * 4;
+        if (at >= 0x10000) continue;
+        u32 v = *(u32 *)(m.vram + at);
+        if (!v) continue;
+        const u16 *l = banks + (e >> 12) * 16;
+        u16 *q = out + x;
+        if (e & 0x400) { v = v >> 16 | v << 16; v = (v >> 8 & 0xFF00FF) | (v & 0xFF00FF) << 8; v = (v >> 4 & 0x0F0F0F0F) | (v & 0x0F0F0F0F) << 4; }
+        if (whole && !((v - 0x11111111) & ~v & 0x88888888)) {   /* kein durchsichtiger Punkt */
+            q[0] = l[v & 15]; q[1] = l[v >> 4 & 15]; q[2] = l[v >> 8 & 15]; q[3] = l[v >> 12 & 15];
+            q[4] = l[v >> 16 & 15]; q[5] = l[v >> 20 & 15]; q[6] = l[v >> 24 & 15]; q[7] = l[v >> 28];
+        } else if (whole) { for (; v; v >>= 4, q++) if (v & 15) *q = l[v & 15]; }
+        else for (int i = x; v; v >>= 4, i++) if (v & 15 && i >= from && i < to) out[i] = l[v & 15];
+    }
 }
 /* dieselbe Zeile in feiner Aufloesung, Teilzeile k; ersetzt Kacheln, zu denen das Paket ein Bild hat */
 static void pack_line(int n, int y, int k, int S, u16 *o) {
@@ -104,23 +166,33 @@ static const u8 obj_w[4][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}
 /* Welche Figuren liegen auf dieser Zeile; liefert, ob eine davon gedreht ist */
 static u8 found[128];
 static int n_found, turn_from, turn_to;       /* Spalten mit gedrehten Figuren */
+static u32 on_line[SCREEN_H][4];         /* je Zeile ein Bit je Figur; gilt, bis das Spiel an den Figuren etwas aendert */
+static void obj_sort(int y0) {
+    oam_dirty = 0;
+    memset(on_line[y0], 0, (SCREEN_H - y0) * sizeof *on_line);
+    for (int i = 0; i < 128; i++) {
+        const u16 *a = (u16 *)(m.oam + 8 * i);
+        int aff = a[0] >> 8 & 1, twice = a[0] >> 9 & 1;
+        if ((!aff && twice) || (a[0] >> 10 & 3) == 3) continue;
+        int h = obj_h[a[0] >> 14][a[1] >> 14] << (aff && twice), top = a[0] & 255;
+        if (top + h > 256) top -= 256;                          /* ragt von oben herein */
+        for (int y = top < y0 ? y0 : top; y < top + h && y < SCREEN_H; y++) on_line[y][i >> 5] |= 1u << (i & 31);
+        if (top < 0) for (int y = top + 256; y < SCREEN_H; y++) if (y >= y0) on_line[y][i >> 5] |= 1u << (i & 31);
+    }
+}
 static int obj_find(int y) {
     int turned = 0;
     n_found = 0; turn_from = SCREEN_W; turn_to = 0;
     if (!(IO(0) & 0x1000)) return 0;
-    for (int i = 0; i < 128; i++) {
-        const u16 *a = (u16 *)(m.oam + 8 * i);
-        int aff = a[0] >> 8 & 1, twice = a[0] >> 9 & 1;
-        if (!aff && twice) continue;
-        int h = obj_h[a[0] >> 14][a[1] >> 14] << (aff && twice);
-        if (((y - (a[0] & 255)) & 255) >= h || (a[0] >> 10 & 3) == 3) continue;
+    for (int k = 0; k < 4; k++) for (u32 b = on_line[y][k]; b; b &= b - 1) {
+        int i = k * 32 + __builtin_ctz(b);
         found[n_found++] = i;
-        turned |= aff;
-        if (aff) {
-            int x = (i32)((u32)a[1] << 23) >> 23, e = x + (obj_w[a[0] >> 14][a[1] >> 14] << twice);
-            if (x < turn_from) turn_from = x < 0 ? 0 : x;
-            if (e > turn_to) turn_to = e > SCREEN_W ? SCREEN_W : e;
-        }
+        const u16 *a = (u16 *)(m.oam + 8 * i);
+        if (!(a[0] & 0x100)) continue;
+        int x = (i32)((u32)a[1] << 23) >> 23, e = x + (obj_w[a[0] >> 14][a[1] >> 14] << (a[0] >> 9 & 1));
+        turned = 1;
+        if (x < turn_from) turn_from = x < 0 ? 0 : x;
+        if (e > turn_to) turn_to = e > SCREEN_W ? SCREEN_W : e;
     }
     return turned;
 }
@@ -229,29 +301,49 @@ static u16 mix(u32 a, u32 b, u32 ea, u32 eb) {
     return (r > 31 ? 31 : r) | (g > 31 ? 31 : g) << 5 | (l > 31 ? 31 : l) << 10;
 }
 /* Von hinten nach vorn: jede Ebene legt sich ueber das Bisherige. Wo gemischt wird, bleibt auch das Zweitoberste stehen. Oben steht, wem ein Punkt gehoert */
-static void compose(u16 *out, int from, int W, const u16 *const layer[4], u32 shown) {
-    static _Thread_local u32 top[MAXW], under[MAXW];
-    u32 ctl = IO(0x50), first = ctl & 63, second = ctl >> 8 & 63, fx = ctl >> 6 & 3, ea = IO(0x52) & 31, eb = IO(0x52) >> 8 & 31, ey = IO(0x54) & 31;
+static inline void cover(u16 *out, const u16 *l, int from, int W) {        /* alles ausser Durchsichtigem */
+    int x = from;
+#ifdef HANDHELD                                                /* sonst nimmt der Compiler breitere Befehle */
+    if (x & 1 && x < W) { if (!(l[x] & CLEAR)) out[x] = l[x]; x++; }
+    for (; x + 1 < W; x += 2) {
+        u32 v = *(const Pair *)(l + x), c = v & 0x80008000;
+        if (!c) *(Pair *)(out + x) = v;
+        else if (c == 0x8000) out[x + 1] = v >> 16;
+        else if (c == 0x80000000) out[x] = v;
+    }
+#endif
+    for (; x < W; x++) { u32 v = l[x]; if (!(v & CLEAR)) out[x] = v; }
+}
+static u32 later;                       /* Ebenen, die noch nicht in flat stehen: erst wenn gemischt wird, muessen sie das */
+/* ein Stueck Zeile, in dem ueberall dasselbe erlaubt ist: Bits wie in WININ, 32 = Farbeffekte */
+static void compose_part(u16 *out, int from, int W, const u16 *const layer[4], u32 shown, u32 may) {
+    static EACH_THREAD u32 top[MAXW], under[MAXW];
+    u32 ctl = IO(0x50), first = ctl & 63, second = ctl >> 8 & 63, fx = may & 32 ? ctl >> 6 & 3 : 0, ea = IO(0x52) & 31, eb = IO(0x52) >> 8 & 31, ey = IO(0x54) & 31;
     if (ea > 16) ea = 16;
     if (eb > 16) eb = 16;
     if (ey > 16) ey = 16;
-    int framed = IO(0) & 0xE000, objects = n_found && obj_to > obj_from, semi = objects && obj_semi, plain = !semi && (!fx || !first || (fx > 1 && !ey));
+    int objects = may & 16 && n_found && obj_to > obj_from && obj_from < W && obj_to > from, semi = objects && obj_semi, plain = !semi && (!fx || !first || (fx > 1 && !ey));
     int a = objects && obj_from > from ? obj_from : from, b = objects && obj_to < W ? obj_to : W;
     u16 back = color(0);
+    shown &= may;
+    if (!plain && later & shown) {
+        for (int n = 0; n < 4; n++) if (later & shown & 1u << n) text_line(n, IO(6), flat[n]);
+        later &= ~shown;
+    }
     if (plain) for (int x = from; x < W; x++) out[x] = back;
     else for (int x = from; x < W; x++) top[x] = under[x] = back | 5 << 16;
     for (int p = 3; p >= 0; p--) {
         for (int i = 3; i >= 0; i--) {
             if (!(shown >> i & 1) || (IO(8 + 2 * i) & 3) != p || blank[i]) continue;
             const u16 *l = layer[i];
-            if (plain && !framed) { for (int x = from; x < W; x++) { u32 v = l[x]; if (!(v & CLEAR)) out[x] = v; } }
-            else if (plain) { for (int x = from; x < W; x++) { u32 v = l[x]; if (!(v & CLEAR) && win[x] >> i & 1) out[x] = v; } }
-            else for (int x = from; x < W; x++) { u32 v = l[x]; if (!(v & CLEAR) && (!framed || win[x] >> i & 1)) { under[x] = top[x]; top[x] = v | i << 16; } }
+            if (later >> i & 1) text_over(i, IO(6), out, from, W);
+            else if (plain) cover(out, l, from, W);
+            else for (int x = from; x < W; x++) { u32 v = l[x]; if (!(v & CLEAR)) { under[x] = top[x]; top[x] = v | i << 16; } }
         }
         if (!objects || !(obj_ranks >> p & 1)) continue;
         for (int x = a; x < b; x++) {
             u32 is = obj_at[x];
-            if ((is & 11) != (8u | p) || (framed && !(win[x] & 16))) continue;
+            if ((is & 11) != (8u | p)) continue;
             if (plain) out[x] = obj[x]; else { under[x] = top[x]; top[x] = obj[x] | 4 << 16 | (is & 4) << 24; }
         }
     }
@@ -259,11 +351,20 @@ static void compose(u16 *out, int from, int W, const u16 *const layer[4], u32 sh
     for (int x = from; x < W; x++) {
         u32 r = top[x], who = r >> 16 & 7, u = under[x];
         if (r >> 26 && second >> (u >> 16 & 7) & 1) r = mix(r, u, ea, eb);
-        else if (fx && first >> who & 1 && (!framed || win[x] & 32)) {
+        else if (fx && first >> who & 1) {
             if (fx == 1) { if (second >> (u >> 16 & 7) & 1) r = mix(r, u, ea, eb); }
             else r = mix(r, fx == 2 ? 0x7FFF : 0, 16 - ey, ey);
         }
         out[x] = r & 0x7FFF;
+    }
+}
+static void compose(u16 *out, int from, int W, const u16 *const layer[4], u32 shown) {
+    if (!(IO(0) & 0xE000)) { compose_part(out, from, W, layer, shown, 63); return; }
+    for (int x = from, e; x < W; x = e) {                       /* Fenster: Stuecke mit gleichen Rechten */
+        u32 may = win[x], four = may * 0x01010101u;
+        for (e = x + 1; e < W && e & 3 && win[e] == may; e++) {}
+        if (!(e & 3)) { while (e + 4 <= W && *(const Pair *)(win + e) == four) e += 4; while (e < W && win[e] == may) e++; }
+        compose_part(out, x, e, layer, shown, may);
     }
 }
 static int line_hd = 1;         /* gilt fuer ein ganzes Bild */
@@ -311,13 +412,16 @@ void ppu_line(int y) {
     if (no_picture) ;
     else if (d & 0x80) { for (int i = 0; i < SCREEN_W; i++) out[i] = 0x7FFF; screen_fine[y] = 0; }
     else {
+        if (pal_dirty) colors_update();
+        if (oam_dirty) obj_sort(y);
         int objects = obj_find(y), fine = pack_scale;                           /* lohnt sich die feine Aufloesung in dieser Zeile? */
         for (int n = 2; n < 4; n++) if (turned >> n & 1) {
             int b = 0x20 + 16 * (n - 2);
             if (IO(b) != 256 || IO(b + 2) || IO(b + 4) || (IO(b + 6) != 256 && mode > 2) || m.ref[n - 2][0] & 255 || m.ref[n - 2][1] & 255) fine = 1;
         }
         if (S == 1) fine = objects = 0;
-        for (int n = 0; n < 4; n++) { blank[n] = 0; if ((shown & ~turned) >> n & 1) text_line(n, y, flat[n]); }
+        later = 0;
+        for (int n = 0; n < 4; n++) { blank[n] = 0; if ((shown & ~turned) >> n & 1) { if (S == 1 && !pack_on && !(IO(8 + 2 * n) & 64)) later |= 1u << n; else text_line(n, y, flat[n]); } }
         if (pack_on) memset(blank, 0, sizeof blank);        /* das Paket malt noch hinein */
         job.y = y; job.S = S; job.s = fine ? S : 1; job.W = W; job.shown = shown; job.turned = turned; job.out = out; job.next = 0;
         if (fine && !pack_on && S > 2) everybody(sub_lines); else sub_lines();
@@ -334,6 +438,7 @@ void ppu_line(int y) {
 }
 void ppu_frame(void) {
     screen_hd = line_hd;
+    pal_dirty = ~0u; oam_dirty = 1;     /* zwischen zwei Bildern kann ein Speicherstand geladen werden */
     for (int n = 0; n < 2; n++) for (int k = 0; k < 2; k++) {
         int b = 0x28 + 16 * n + 4 * k;
         m.ref[n][k] = (i32)((IO(b) | (u32)IO(b + 2) << 16) << 4) >> 4;

@@ -5,7 +5,7 @@ sonst uebernimmt eine andere Fassung oder der Interpreter.
 """
 from __future__ import annotations
 
-from .arm import ALL, COND_USES, CONDS, emit_arm, emit_thumb, flow_arm, flow_thumb, text_arm, text_thumb
+from .arm import ALL, COND_USES, CONDS, emit_arm, emit_thumb, flow_arm, flow_thumb, text_arm, text_thumb, waits
 from .explore import ROM, Found, Layer
 
 MAX_CHUNK = 400                 # Befehle je C-Funktion, haelt den Compiler schnell
@@ -87,7 +87,16 @@ class Translator:
                 live = live - set(e.sets)
             live = live | set(e.uses) | set(COND_USES[cond])
 
+        def idle(i: int, to: int) -> bool:                      # Warteschleife: springt auf sich selbst zurueck und liest nur
+            j = i
+            while j > 0 and i - j < 12 and run[j] & ~1 > to and (j == i or run[j] not in marks) and (run[j - 1] & ~1) + size[run[j - 1]] == run[j] & ~1:
+                j -= 1
+            if run[j] & ~1 != to or (j < i and run[i] in marks) or any(flow[k][0] != "N" or flow[k][2] != size[k] for k in run[j:i]):
+                return False
+            return waits([mem.half(k & ~1) if t else mem.word(k) for k in run[j:i]], t)
+
         n = len(self.chunks)
+        idles = False
         body: list[str] = []
         pending = 0
 
@@ -124,7 +133,11 @@ class Translator:
                 else:
                     out = f"if ({cc}) {{ {c[0]} }}" if cc and c[0] else c[0]
             elif kind in "BC":
-                out = flush() + when + go(to, True)
+                if to | t in inside and to <= a and idle(i, to):
+                    idles = True
+                    out = flush() + when + f"IDLE({to:#x}, L{to:x});" + (" else idle = 0;" if when else "")
+                else:
+                    out = flush() + when + go(to, True)
             elif kind in "LK":
                 link = f"lr = {nxt | t:#x}; "
                 out = flush() + (f"if ({cc}) {{ {link}{go(to, True)} }}" if cc else link + go(to, True))
@@ -142,7 +155,7 @@ class Translator:
                 body.append(f"\t{flush()}")
         order = [k for k in run if k in marks]
         cases = " ".join(f"case {i}: goto L{k & ~1:x};" for i, k in enumerate(order))
-        self.code.append(f"void f{n}(Cpu *c, u32 at) {{ /* {first:08x}-{stop:08x} {'Thumb' if t else 'ARM'} */\n\tswitch (at) {{ {cases} }}\n" + "\n".join(body) + "\n}\n"
+        self.code.append(f"void f{n}(Cpu *c, u32 at) {{ /* {first:08x}-{stop:08x} {'Thumb' if t else 'ARM'} */\n{chr(9) + 'i32 idle = 0;' + chr(10) if idles else ''}\tswitch (at) {{ {cases} }}\n" + "\n".join(body) + "\n}\n"
                          + (f"const u8 b{n}[] = {{{','.join(map(str, data))}}};\n" if ram else ""))
         self.protos.append(f"void f{n}(Cpu *c, u32 at);" + (f" extern const u8 b{n}[];" if ram else ""))
         self.chunks.append(f"{{{first:#x},{stop:#x},f{n},{f'b{n}' if ram else 0}}}")

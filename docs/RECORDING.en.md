@@ -22,7 +22,7 @@ Both are off by default. Turn them on in the settings (F12), in the graphical in
 "Bewegungen aufzeichnen" under "Spiel", or `--rec`. While the option is on, every game gets its own file. It holds no video, only the state at the start and then the changes of keys, joystick and mouse.
 A good three minutes of random input took about 4 KB with two cartridges.
 
-To watch one, choose "Aufzeichnungen" in the start menu; the entry appears with the first recording. The runtime then computes the game again from the stored input. Meanwhile your own input, saving and loading are locked; F12 pauses, fast forward works. Your saves stay untouched. To delete, switch the top line to "löschen".
+To watch one, choose "Aufzeichnungen" in the start menu; the entry appears with the first recording. The runtime then computes the game again from the stored input. Meanwhile your own input, saving and loading are locked; F12 pauses, fast forward works. Your saves stay untouched. The top line sets what Enter does: play ("abspielen"), make an MP4 ("als MP4", PC only), export ("exportieren") or delete ("löschen").
 
 ```sh
 game game.gba --capture run.aufnahme                       # record to this file
@@ -30,14 +30,25 @@ game game.gba --replay run.aufnahme                        # play in the window,
 game game.gba --replay run.aufnahme --frames 999999        # compute without a window, reports differences
 ```
 
-A video can be made from it later, even at a higher resolution than you played in:
+## From the device to the PC
+
+1. On the device open "Aufzeichnungen" in the start menu, switch the top line to "exportieren" and choose the recording.
+2. On the RG350M the file is on the SD card (`/media/sdcard`, or in the home folder without a card), on the Switch in `/switch/gbadecomp/`, on the PC in Downloads.
+3. On the PC drop the file onto the game window. It then shows up in the list.
+
+## MP4 film
+
+The PC turns any recording into a film with sound, even at a higher resolution than you played in. This needs `ffmpeg`.
+
+- In the start menu under "Aufzeichnungen" switch the top line to "als MP4". The film is made in the background and saved to Downloads, enlarged at least four times. Closing the game before that cancels it.
+- In the GUI: "Aufzeichnung als MP4 …".
+- Without a window:
 
 ```sh
-game game.gba --replay run.aufnahme --hd 4 --frames 999999 --shots pictures --every 1 --wav sound.wav
-ffmpeg -framerate 59.73 -pattern_type glob -i 'pictures/*.ppm' -i sound.wav -pix_fmt yuv420p film.mp4
+game game.gba --replay run.aufnahme --film run.mp4 --hd 4
 ```
 
-The pictures take a lot of space; for long runs it is easier to capture the playback window with OBS.
+If the program reports a difference, the film no longer shows exactly what happened from there on. It is best to build device and PC from the same version.
 
 ## Good to know
 

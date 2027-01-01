@@ -140,6 +140,7 @@ void events(void) {
 /* --- Register --- */
 u32 io_read(u32 a) {
     a &= 0xFFFFFE;
+    if (a != 0x04 && a != 0x06 && a != 0x130 && a != 0x202) time_read = 1;
     if (a >= 0x400) return 0;
     if (a >= 0x60 && a < 0xA8) return apu_read(a);
     if (a >= 0x100 && a < 0x110) return a & 2 ? m.tm[a >> 2 & 3].ctl : timer_value(a >> 2 & 3);

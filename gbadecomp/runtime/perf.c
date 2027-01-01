@@ -1,5 +1,7 @@
 /* Leistungsanzeige, siehe perf.h. Kostet ausgeschaltet nichts als eine Abfrage */
 #include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
 #include "perf.h"
 #include "record.h"
 int perf;
@@ -8,9 +10,20 @@ static u64 last, begun, spent[PERF_N], worst, busy, was_interpreted;
 static u32 was_frame, frames, drawn;
 static char line[3][120];
 static int lines;
+/* Auf dem Handgeraet rechnen Spiel und Ausgabe nebeneinander: dort zaehlt nur, was der Faden selbst rechnet, nicht sein Warten */
+u64 perf_now(void) {
+#ifdef HANDHELD
+    struct timespec t;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return (t.tv_sec * 1000000000ull + t.tv_nsec) / 1000 * (SDL_GetPerformanceFrequency() / 1000) / 1000;
+#else
+    return SDL_GetPerformanceCounter();
+#endif
+}
+void perf_add(int what, u64 time) { if (perf) { spent[what] += time; busy += time; } }
 void perf_lap(int what) {
     if (!perf) { last = 0; return; }
-    u64 t = SDL_GetPerformanceCounter();
+    u64 t = perf_now();
     if (last) { spent[what] += t - last; if (what != PERF_WAIT) busy += t - last; }
     last = t;
 }
@@ -32,6 +45,7 @@ void perf_loop(u32 frame, int shown, u64 interpreted) {
     snprintf(line[2], sizeof *line, "Last %.0f %% · längstes %.1f ms · Interpreter %.0f/Bild", all / (t - begun) * 100, worst * ms, (interpreted - was_interpreted) / one);
     lines = 3;
     begun = 0;
+    if (getenv("PERF_LOG")) fprintf(stderr, "%s · %s · %s\n", line[0], line[1], line[2]);     /* zum Messen auf dem Geraet */
 }
 void perf_draw(SDL_Renderer *r, const char *more) {
     int w, h, n = !lines ? 0 : perf > 1 ? 3 : 1, cols = 0;

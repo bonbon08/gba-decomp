@@ -17,6 +17,8 @@ extern u64 mods_hash;                        /* Netzwerkspiel: alle brauchen die
 /* Spielstaende */
 const char *saves_export(const char *path);
 const char *saves_import(const char *path, char *what, int max);
+void export_folder(char *out, int max);
+void short_name(char *out, int max);           /* Name des Spiels fuer Dateien */
 int saves_default_path(char *out, int max);  /* im Ordner fuer Downloads */
 int saves_find(char list[][256], int most);  /* passende Dateien dort, neueste zuerst */
 int is_saves(const char *path);

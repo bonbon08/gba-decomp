@@ -78,6 +78,8 @@ void costs_update(void);
 void code_region(Cpu *c);
 i32 access_cost(u32 a, int wide, int seq);
 void bus_init(void);
+extern u32 pal_dirty, oam_dirty;   /* seit der letzten Bildzeile beschrieben: Palette je 16 Farben, Figuren */
+extern u32 time_read;               /* gelesen wurde etwas, das sich auch zwischen zwei Ereignissen aendert */
 extern u8 code_iw[0x4000], code_ew[0x20000];    /* Halbwort gehoert zu uebersetztem oder mitgeschriebenem Code */
 int rom_load(const char *path);
 u8 *ram_at(u32 a, u32 n);                /* EWRAM und IWRAM am Bus vorbei, 0: liegt woanders */
