@@ -231,7 +231,8 @@ static void stick(float *x, float *y) {
         if (abs(u) > 6000 || abs(v) > 6000) { *x = u * TURN / 32768; *y = v * TURN / 32768; }
     }
 }
-static void look_at_picture(void) {            /* einmal je Bild des Spiels */
+void depth_hero(float *x, float *y) { *x = hero_x; *y = hero_y; }
+void depth_watch(void) {            /* einmal je Bild des Spiels */
     static u16 had[4];
     int best = 0, go = 0, sum[4] = {0};
     float now[CH][CW][4] = {{{0}}}, cx = 0, cy = 0;
@@ -272,11 +273,11 @@ static void glows(void) {
     for (int i = 0; i < GLOWS; i++) v[i][3] = keep((v[i][3] - 12) / 100, 0, 1);
     pUniform4fv(where("glow"), GLOWS, v[0]); pUniform3fv(where("glowc"), GLOWS, c[0]);
 }
-static void lights(void) {
+void depth_sun(float l[8], float *how_dark) {
     /* Tageslauf in zwei Minuten: Richtung, Sonne, Himmel */
     static const float day[5][8] = {{-7, -5, .62f, .40f, .26f, .50f, .46f, .54f}, {-2, -7, .62f, .60f, .54f, .50f, .52f, .56f}, {5, -6, .64f, .56f, .44f, .48f, .50f, .54f}, {8, -4, .66f, .34f, .22f, .44f, .36f, .46f}, {-4, -6, .16f, .20f, .34f, .24f, .28f, .46f}};
-    float l[8], dark = .25f, w = 0;
-    memcpy(l, day[1], sizeof l); l[0] = -4.5f; l[1] = -6;
+    float dark = .25f;
+    memcpy(l, day[1], 8 * sizeof *l); l[0] = -4.5f; l[1] = -6;
     if (light == LIGHT_DAY) {
         float f = SDL_GetTicks() % 120000 / 24000.f;
         int i = (int)f % 5;
@@ -285,9 +286,14 @@ static void lights(void) {
         dark = keep(1.5f - (l[5] + l[6]) * 1.5f, .1f, 1);
     } else if (light == LIGHT_LAMP) {
         static const float night[8] = {0, 0, 1.25f, 1.0f, .68f, .22f, .25f, .42f};
-        memcpy(l, night, sizeof l); l[0] = hero_x; l[1] = hero_y - 26; dark = 1; w = 1;
+        memcpy(l, night, sizeof night); l[0] = hero_x; l[1] = hero_y - 26; dark = 1;
     } else if (light == LIGHT_OFF) { memset(l + 2, 0, 6 * sizeof *l); dark = 0; }
-    pUniform4f(where("lamp"), l[0], l[1], focus - 2.5f, w);
+    *how_dark = dark;
+}
+static void lights(void) {
+    float l[8], dark;
+    depth_sun(l, &dark);
+    pUniform4f(where("lamp"), l[0], l[1], focus - 2.5f, light == LIGHT_LAMP);
     pUniform3f(where("sun"), l[2], l[3], l[4]); pUniform3f(where("sky"), l[5], l[6], l[7]);
     pUniform1f(where("dark"), dark);
 }
@@ -312,7 +318,7 @@ static void find_filled(int n, int wide) {
 /* Kommt der Grafikchip nicht mit, wird das Bild in Stufen kleiner gerechnet und hochgezogen; hilft auch das nicht, liegt es nicht an ihm.
    Ab und zu wird die naechstfeinere Stufe wieder versucht, nach jedem Fehlschlag seltener */
 extern const char *ui_script;
-static float how_fine(void) {
+float depth_fine(void) {
     static const float part[] = {1, .8f, .65f, .5f};
     static u64 last, wait_until, span;
     static double first;
@@ -343,7 +349,7 @@ void depth_picture(SDL_Renderer *r, const SDL_FRect *dst, int moved) {
     int w, h, n = 0, dw = (int)(dst->w + .5f), dh = (int)(dst->h + .5f);
     float a[8][4] = {{0}}, sx = 0, sy = 0;
     camera(); stick(&sx, &sy);
-    if (moved) look_at_picture();
+    if (moved) depth_watch();
     for (int i = 0; i < 8; i++) if (depth_used[i]) {
         float it[4] = {i, i < 4 ? rank_z[i] : i - 4, i < 4 ? .5f : .3f, i >= 4};
         int k = n++;
@@ -399,7 +405,7 @@ void depth_picture(SDL_Renderer *r, const SDL_FRect *dst, int moved) {
     pDisable(GL_SCISSOR_TEST);
     static float part = 1;
     static int sw, sh;
-    if (moved) part = how_fine();
+    if (moved) part = depth_fine();
     int rh = (int)(fminf(dh, MOST_ROWS) * part), rw = dh ? (int)((float)dw * rh / dh) : dw;
     int less = stretch && rh < dh;
     if (less && (sw < rw || sh < rh)) {

@@ -44,6 +44,18 @@ On the command line: `--depth 0..3 --light 0..3`. Needs OpenGL, the RG350M does 
 Edge smoothing ("Kanten glätten") works here too, all levels look the same.
 Resolution, LCD colours, raster and graphics packs have no effect in 2.5D, and films show the normal picture.
 
+## 3D mode
+
+Built in as a mod and off by default: start menu → "Mods" → switch on "3D-Modus", go back. The settings then offer "3D-Modus" (flat, normal, deep) and
+"3D-Blick" (view) under "Bild". The mod is switched per game.
+
+Every pixel becomes a cube. Thickness follows from shape: characters are rounded, wide things become blocks, thin things stay thin, layers without holes are a wall.
+This needs no preparation but does not suit every game equally well; characters have no real back, and the world ends at the edge of the screen.
+
+Rotate: drag with the right mouse button or use the right stick. Zoom: mouse wheel. Back to the chosen view: middle mouse button or press the right stick.
+"Licht" works as in 2.5D. Needs a PC with OpenGL 3; the Switch and the RG350M do not have this mode. Films show the normal picture.
+Command line: `--cube 0..3`. Your own mods unlock it with the line `raum3d` in `mod.txt`.
+
 ## Profiles
 
 A profile describes a game: its name, controls and things that should happen by themselves. `--profile FILE` loads it, `bundle --profile` packs it.

@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include "gba.h"
 #include "mods.h"
+#include "cube.h"
 #include "pack.h"
 #include "recomp.h"
 #include "zip.h"
@@ -117,6 +118,9 @@ static const char *read_mod(const char *dir, Mod *m, int use) {
         if (!strncmp(line, "name ", 5)) snprintf(m->name, sizeof m->name, "%.59s", line + 5);
         else if (!strncmp(line, "info ", 5)) snprintf(m->info, sizeof m->info, "%.159s", line + 5);
         else if (sscanf(line, "id %llx", &id) == 1) any = 1, fits |= id == rom_id();
+#ifndef NO_CUBE
+        else if (!strcmp(line, "raum3d")) { if (use) cube_mod = 1; }
+#endif
         else if (use && !err) err = rule_line(line);
     }
     fclose(f);
@@ -154,6 +158,11 @@ void mods_scan(void) {
         m->problem = read_mod(p, m, 0);
     }
     if (d) closedir(d);
+#ifndef NO_CUBE
+    int own = 1;                                /* ein Ordner gleichen Namens geht vor */
+    for (int i = 0; i < n_mods; i++) own &= strcasecmp(mods[i].dir, "3d-modus") != 0;
+    if (own && n_mods < MODS) mods[n_mods++] = (Mod){.dir = "3d-modus", .name = "3D-Modus", .info = "Danach unter Einstellungen: 3D-Modus, Blick, Licht.", .built_in = 1};
+#endif
     qsort(mods, n_mods, sizeof *mods, by_name);
     snprintf(p, sizeof p, "%s/aktiv.txt", dir);
     FILE *f = fopen(p, "r");
@@ -173,7 +182,13 @@ void mods_toggle(int i) { mods[i].on ^= 1; write_active(); }
 void mods_load(void) {
     char p[1400];
     mods_scan();
+#ifndef NO_CUBE
+    cube_mod = 0;
+#endif
     for (int i = 0; i < n_mods; i++) if (mods[i].on) {
+#ifndef NO_CUBE
+        if (mods[i].built_in) { cube_mod = 1; continue; }
+#endif
         if (!mods[i].problem) { path_of(&mods[i], p, sizeof p); mods[i].problem = mod_load(p); }
         if (mods[i].problem) fprintf(stderr, "Mod %s: %s\n", mods[i].name, mods[i].problem);
     }

@@ -34,6 +34,7 @@ A mod is a folder with `mod.txt` (required), `*.patch` (changes to the cartridge
 | `name Endless lives` | name in the menu |
 | `info Lives stay at 9` | shown when switched on |
 | `id a4cef7b1831b991e` | cartridge ID, several lines for several versions; without it the mod applies to every game |
+| `raum3d` | unlocks the [3D mode](REMASTER.en.md#3d-mode) |
 | `poke 03001234 09` | writes these bytes to memory every frame |
 | `poke 03001234 09 wenn 02000400 4ef9` | only while these bytes are at the second address (`wenn` = if) |
 | `patch 03005a3c 0138 0138` | replaces OLD with NEW as soon as OLD is there |

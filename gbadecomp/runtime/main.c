@@ -15,6 +15,7 @@
 #include "profile.h"
 #include "video.h"
 #include "depth.h"
+#include "cube.h"
 #include "record.h"
 #include "film.h"
 int window_main(const char *title);
@@ -165,6 +166,7 @@ static int run(int argc, char **given) {
     int random = 0, stats = 0;
     const char *film = 0;
     u32 draw = 0;
+    int cube_asked = 0;
     for (int i = 1; i < argc; i++) {
 #define ARG(x) (!strcmp(argv[i], x) && i + 1 < argc)
         if (ARG("--frames")) frames = atoi(argv[++i]);
@@ -215,6 +217,9 @@ static int run(int argc, char **given) {
         else if (ARG("--aa")) { smooth = atoi(argv[++i]); if (smooth < 0 || smooth > 16 || smooth & (smooth - 1) || smooth == 1) { fprintf(stderr, "--aa: 0, 2, 4, 8 oder 16\n"); return 2; } }
 #ifndef HANDHELD
         else if (ARG("--depth")) { depth = atoi(argv[++i]); if (depth < 0 || depth >= DEPTH_N) { fprintf(stderr, "--depth: 0 bis 3\n"); return 2; } if (!light) light = LIGHT_SUN; }
+#ifndef NO_CUBE
+        else if (ARG("--cube")) { cube = atoi(argv[++i]); if (cube < 0 || cube >= CUBE_N) { fprintf(stderr, "--cube: 0 bis 3\n"); return 2; } cube_asked = 1; if (!light) light = LIGHT_SUN; }
+#endif
         else if (ARG("--light")) { light = atoi(argv[++i]); if (light < 0 || light >= LIGHT_N) { fprintf(stderr, "--light: 0 bis 3\n"); return 2; } }
 #endif
         else if (!strcmp(argv[i], "--blend")) blend = 1;
@@ -253,6 +258,9 @@ static int run(int argc, char **given) {
     recomp_init();
     for (int i = 0; i < n_with; i++) { const char *err = mod_load(with[i]); if (err) { fprintf(stderr, "Mod %s: %s\n", with[i], err); return 1; } }
     if ((!frames || film) && use_mods && !n_with && !learn) mods_load();
+#ifndef NO_CUBE
+    if (cube_asked) cube_mod = 1;
+#endif
     machine_reset();
     if (learn) trace_start();
     if (keep_learning && frames) {              /* ohne Fenster, zum Pruefen */

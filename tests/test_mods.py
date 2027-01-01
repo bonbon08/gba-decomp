@@ -182,3 +182,26 @@ def test_viewer(tmp_path, game):
 def test_profiles_are_complete():
     ids = [z for p in port.PROFILES.glob("*.txt") for z in p.read_text(encoding="utf-8").splitlines() if z.startswith("id ")]
     assert len(ids) == len(set(ids)) >= 11
+
+
+def test_built_in_3d_mode(exe, tmp_path, game):
+    """Steckt im Programm, ist von sich aus an nichts beteiligt und laesst sich im Startmenue schalten; ohne Grafikchip bleibt das gewohnte Bild"""
+    import os
+    import subprocess
+    active = tmp_path / "daten/gbadecomp/mods" / port.rom_id(game.read_bytes()) / "aktiv.txt"
+
+    def play(keys, *args):
+        (tmp_path / "tasten.txt").write_text(keys)
+        env = {**os.environ, "XDG_DATA_HOME": str(tmp_path / "daten"), "XDG_CONFIG_HOME": str(tmp_path / "c"), "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}
+        r = subprocess.run([str(exe), str(game), "--no-learn", "--keys", str(tmp_path / "tasten.txt"), *args], capture_output=True, text=True, timeout=60, env=env)
+        assert r.returncode == 0, r.stderr
+        return r.stderr
+    def toggle(row):                            # Startmenue, Mods, umschalten; gibt es schon einen Stand, steht "Weitermachen" davor
+        play("".join(f"{5 + i} key Down\n" for i in range(row)) + "10 key Return\n14 key Return\n18 quit\n")
+    toggle(3)
+    assert active.read_text() == "3d-modus\n"
+    assert "OpenGL 3" in play("5 key Return\n40 quit\n")
+    assert "3D-Modus" not in play("5 key Return\n40 quit\n", "--no-mods")
+    toggle(4)
+    assert active.read_text() == ""
+    assert "3D-Modus" not in play("5 key Return\n40 quit\n")

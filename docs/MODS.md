@@ -40,6 +40,7 @@ mein_mod/
 | `name Unendlich Leben` | Name im Menü |
 | `info Leben bleiben bei 9` | erscheint beim Einschalten |
 | `id a4cef7b1831b991e` | Kennung des Moduls, mehrere Zeilen für mehrere Fassungen; ohne sie gilt der Mod überall |
+| `raum3d` | schaltet den [3D-Modus](REMASTER.md#3d-modus) frei |
 | `poke 03001234 09` | schreibt diese Bytes jedes Bild in den Arbeitsspeicher |
 | `poke 03001234 09 wenn 02000400 4ef9` | nur solange an der zweiten Adresse diese Bytes stehen |
 | `patch 03005a3c 0138 0138` | ersetzt ALT durch NEU, sobald ALT dort steht |

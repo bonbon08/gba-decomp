@@ -3,7 +3,7 @@
 #define MODS_H
 #include "gba.h"
 #define MODS 32
-typedef struct { char dir[80], name[60], info[160]; int on; const char *problem; } Mod;
+typedef struct { char dir[80], name[60], info[160]; int on, built_in; const char *problem; } Mod;      /* built_in: steckt im Programm, hat keinen Ordner */
 extern Mod mods[MODS];
 extern int n_mods;
 void mods_scan(void);                        /* Mod-Ordner des Spiels lesen */

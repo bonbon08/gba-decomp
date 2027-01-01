@@ -45,6 +45,18 @@ Auf der Befehlszeile: `--depth 0..3 --light 0..3`. Braucht OpenGL, auf dem RG350
 „Kanten glätten“ wirkt auch hier, gleich welche Stufe.
 Auflösung, LCD-Farben, Raster und Grafikpakete wirken in 2.5D nicht, Filme zeigen das normale Bild.
 
+## 3D-Modus
+
+Steckt als Mod im Programm und ist von sich aus aus: Startmenü → „Mods“ → „3D-Modus“ einschalten, zurück. Danach stehen in den Einstellungen unter „Bild“
+„3D-Modus“ (Flach, Normal, Tief) und „3D-Blick“. Die Wahl der Mod gilt je Spiel.
+
+Jeder Bildpunkt wird ein Würfel. Wie dick etwas ist, folgt aus seiner Form: Figuren sind rundlich, Breites wird ein Block, Dünnes bleibt dünn, Ebenen ohne
+Löcher sind eine Wand. Das geht ohne Zutun, passt aber nicht in jedem Spiel gleich gut; Figuren haben keine eigene Rückseite, und die Welt endet am Bildrand.
+
+Drehen: rechte Maustaste ziehen oder rechter Stick. Näher: Mausrad. Zurück zum gewählten Blick: mittlere Maustaste oder Druck auf den rechten Stick.
+„Licht“ wirkt wie in 2.5D. Braucht am PC einen Grafikchip mit OpenGL 3; auf der Switch und dem RG350M gibt es den Modus nicht. Filme zeigen das normale Bild.
+Auf der Befehlszeile: `--cube 0..3`. Eigene Mods schalten ihn mit der Zeile `raum3d` in der `mod.txt` frei.
+
 ## Profile
 
 Ein Profil beschreibt ein Spiel: Name, Bedienung und Dinge, die von selbst geschehen sollen. `--profile DATEI` lädt es, `bundle --profile` packt es ein.

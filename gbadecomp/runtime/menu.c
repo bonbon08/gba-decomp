@@ -15,6 +15,7 @@
 #include "film.h"
 #include "gpu.h"
 #include "depth.h"
+#include "cube.h"
 
 int menu_open, audio_ok, starting;
 static SDL_Texture *font;
@@ -107,7 +108,7 @@ void ui_banner(SDL_Renderer *r, const char *s) {
 }
 
 /* -- Inhalt ------------------------------------------------------------ */
-enum { M_RESUME, M_H1, M_FULL, M_VSYNC, M_ASPECT, M_INTEGER, M_HD, M_SMOOTH, M_BLEND, M_LCD, M_RASTER, M_DEPTH, M_LIGHT, M_PERF, M_H2, M_VOLUME, M_AUDIO, M_TONE,
+enum { M_RESUME, M_H1, M_FULL, M_VSYNC, M_ASPECT, M_INTEGER, M_HD, M_SMOOTH, M_BLEND, M_LCD, M_RASTER, M_DEPTH, M_CUBE, M_VIEW, M_LIGHT, M_PERF, M_H2, M_VOLUME, M_AUDIO, M_TONE,
        M_H3, M_SOURCE, M_WHO, M_KEYS, M_KEYS2, M_PAD, M_AUTO, M_AUTOKEYS, M_H4, M_SLOT, M_SAVE, M_LOAD, M_LINK, M_RESTART, M_REC, M_START, M_LEARN, M_TITLE, M_QUIT, M_N };
 enum { S_CONTINUE, S_PLAY, S_LOAD, S_SAVES, S_REC, S_MODS, S_NET, S_SETUP, S_QUIT, S_N };
 #define GAMES 4
@@ -128,7 +129,7 @@ static NetGame games[GAMES];
 static int n_games, typing, can_continue, from = -1;
 const int turn_times[5] = {0, 15, 30, 60, 120};
 int menu_from(void) { return from; }
-static const char *label[M_N] = {"Weiterspielen", "Bild", "Vollbild", "VSync", "Seitenverhältnis", "Nur ganze Vielfache", "Auflösung", "Kanten glätten", "Farbverläufe glätten", "Blasse LCD-Farben", "Bildpunktraster", "2.5D", "Licht",
+static const char *label[M_N] = {"Weiterspielen", "Bild", "Vollbild", "VSync", "Seitenverhältnis", "Nur ganze Vielfache", "Auflösung", "Kanten glätten", "Farbverläufe glätten", "Blasse LCD-Farben", "Bildpunktraster", "2.5D", "3D-Modus", "3D-Blick", "Licht",
     "Leistungsanzeige", "Ton", "Lautstärke", "Ausgabegerät", "Testton abspielen", "Steuerung", "Eingabe", "Geräte ein und aus", "Tastatur belegen", "Zweite Tastaturbelegung", "Controller belegen", "Dauerfeuer", "Dauerfeuer-Tasten",
     "Spiel", "Speicherplatz", "Stand speichern", "Stand laden", "Linkkabel", "Neu starten", "Bewegungen aufzeichnen", "Startmenü beim Start", "Weiterlernen", "Zum Startmenü", "Beenden"};
 static int playing(void) { return net_state == NET_PLAYING; }
@@ -151,7 +152,7 @@ static int hidden(int i) {
 #ifdef HANDHELD
     if (i == M_FULL || i == M_VSYNC || i == M_AUDIO || i == M_KEYS2 || i == M_HD || (i == M_SMOOTH && !gpu_on) || i == M_BLEND || i == M_RASTER) return 1;       /* siehe saved_view */
 #endif
-    if ((i == M_DEPTH && !depth_ready) || (i == M_LIGHT && !depth)) return 1;
+    if ((i == M_DEPTH && !depth_ready) || (i == M_LIGHT && !depth && !cube) || (i == M_CUBE && !(cube_mod && cube_ready)) || (i == M_VIEW && !cube)) return 1;
     if (i == M_AUTOKEYS && !set.autofire) return 1;
     if (link_state && (i == M_SAVE || i == M_LOAD || i == M_SLOT)) return 1;                 /* die anderen koennen nicht mit zurueck */
     if (play_on() && (i == M_SLOT || i == M_SAVE || i == M_LOAD || i == M_REC || i == M_LINK)) return 1;       /* die Wiedergabe gibt alles vor */
@@ -212,6 +213,8 @@ static void value(int i, char *o, int n) {
     case M_LCD: snprintf(o, n, "%s", lcd ? yes : no); break;
     case M_RASTER: snprintf(o, n, "%s", raster ? yes : no); break;
     case M_DEPTH: { static const char *const s[DEPTH_N] = {"Aus", "Leicht", "Mittel", "Stark"}; snprintf(o, n, "%s", s[depth]); break; }
+    case M_CUBE: { static const char *const s[CUBE_N] = {"Aus", "Flach", "Normal", "Tief"}; snprintf(o, n, "%s", s[cube]); break; }
+    case M_VIEW: { static const char *const s[VIEW_N] = {"Schräg", "Von vorn", "Von der Seite", "Von oben"}; snprintf(o, n, "%s", s[set.cube_view]); break; }
     case M_LIGHT: { static const char *const s[LIGHT_N] = {"Aus", "Sonne", "Tageslauf", "Laterne"}; snprintf(o, n, "%s", s[light]); break; }
     case M_VOLUME: snprintf(o, n, "%d %%", set.volume); break;
     case M_AUDIO: snprintf(o, n, "%s%s", *set.audio ? set.audio : "Standard", audio_ok ? "" : " (Fehler!)"); break;
@@ -253,6 +256,12 @@ static int toggle_mod(int i) {
     mods_changed = 1;
     snprintf(note, sizeof note, "%s", mods[i].problem ? mods[i].problem : *mods[i].info ? mods[i].info : "Gilt nach „Zurück“.");
     return DO_NOTHING;
+}
+static void cube_off(int when) {              /* 2.5D und 3D gehen nicht zugleich */
+#ifndef NO_CUBE
+    if (when && cube) cube = set.cube = 0;
+#endif
+    (void)when;
 }
 static int change(int i, int d) {
     if (page == PAGE_REC) { if (i == R_MODE) {
@@ -306,7 +315,16 @@ static int change(int i, int d) {
         if (!depth && set.light < 0) light = LIGHT_SUN;
         depth = (depth + d + DEPTH_N) % DEPTH_N;
         if (depth) menu_note("Rechte Maustaste ziehen oder rechter Stick: Blickwinkel.");
+        cube_off(depth);
         set.depth = depth; set.light = light; return DO_NOTHING;
+#ifndef NO_CUBE
+    case M_CUBE:
+        if (!cube && set.light < 0) light = LIGHT_SUN;
+        cube = (cube + d + CUBE_N) % CUBE_N;
+        if (cube) { depth = set.depth = 0; menu_note("Rechte Maustaste oder rechter Stick: drehen. Mausrad: näher."); }
+        set.cube = cube; set.light = light; return DO_NOTHING;
+    case M_VIEW: set.cube_view = (set.cube_view + d + VIEW_N) % VIEW_N; cube_view(set.cube_view); return DO_NOTHING;
+#endif
     case M_LIGHT: set.light = light = (light + d + LIGHT_N) % LIGHT_N; return DO_NOTHING;
 #endif
     case M_SMOOTH: {

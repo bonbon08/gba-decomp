@@ -18,6 +18,7 @@
 #include "film.h"
 #include "gpu.h"
 #include "depth.h"
+#include "cube.h"
 extern const char *demo_state, *demo_input, *ui_script;
 extern int start_menu, keep_learning, window_scripted;
 extern char **self_args;
@@ -209,6 +210,11 @@ static void saved_view(void) {
     if (set.depth >= 0) depth = set.depth;
     if (set.light >= 0) light = set.light;
 #endif
+#ifndef NO_CUBE
+    if (!cube_mod) cube = 0;
+    else if (!cube) cube = set.cube < 0 ? 2 : set.cube;         /* frisch eingeschaltete Mod: gleich zeigen */
+    if (cube) { depth = 0; if (set.light < 0 && !light) light = LIGHT_SUN; }
+#endif
 #ifdef HANDHELD                                 /* 2-fach mit Glaettung kostet auf dem RG350M ueber 40 ms je Bild. Den Bildschirm fuellt der Grafikchip */
     hd = 1; smooth = raster = blend = 0;
 #endif
@@ -305,6 +311,10 @@ int window_main(const char *title) {
 #ifndef HANDHELD
     if (!depth_start(r)) depth = 0;
 #endif
+#ifndef NO_CUBE
+    if (cube_mod && (!depth_ready || !cube_start(r))) { cube = 0; fprintf(stderr, "3D-Modus: braucht einen Grafikchip mit OpenGL 3\n"); }
+    cube_view(set.cube_view);
+#endif
     red_low = format == SDL_PIXELFORMAT_ABGR8888;
     ui_init(r);
 #ifdef HANDHELD
@@ -383,6 +393,9 @@ int window_main(const char *title) {
             if (e.type == SDL_QUIT) run = 0;
             else if (e.type == SDL_DROPFILE) { snprintf(ui_drop, sizeof ui_drop, "%s", e.drop.file); SDL_free(e.drop.file); }
             else if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode == SDL_SCANCODE_F11) { set.fullscreen ^= 1; apply_window(w); settings_save(); }
+#ifndef NO_CUBE
+            else if (e.type == SDL_MOUSEWHEEL && cube && !menu_open) cube_wheel(e.wheel.y);
+#endif
             else if (menu_open) { todo = menu_event(&e); DO(todo); }
             else if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F12) { if (!e.key.repeat) DO(DO_MENU); }
             else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) input_key(&e.key);
@@ -463,7 +476,7 @@ int window_main(const char *title) {
         if (!done) from = to = 0;
         SDL_FRect dst = picture(r);
         hd_limit = (int)(dst.h + SCREEN_H - 1) / SCREEN_H;        /* feiner als der Bildschirm zu rechnen, kostet nur Zeit; gilt ab dem naechsten Bild */
-        if (hd_limit < 1 || depth) hd_limit = 1; else if (hd_limit > MAX_HD) hd_limit = MAX_HD;
+        if (hd_limit < 1 || depth || cube) hd_limit = 1; else if (hd_limit > MAX_HD) hd_limit = MAX_HD;
         if (!done && (moved || menu_open || !t) && !(depth_alone && t)) { video_image(&px, &pw, &ph); video_changed(&from, &to); }
         perf_lap(PERF_PICTURE);        /* im Menue koennen sich die Bildeinstellungen aendern */
         if (!t || pw != tw || ph != th || t_hd != hd) {
@@ -481,6 +494,9 @@ int window_main(const char *title) {
         if (by_gpu) gpu_picture(r, px, from, to, &dst);
 #ifndef HANDHELD
         else if (depth) depth_picture(r, &dst, moved);
+#endif
+#ifndef NO_CUBE
+        else if (cube) cube_picture(r, &dst, moved);
 #endif
         else {
         if (to > from) SDL_UpdateTexture(t, &(SDL_Rect){0, from, pw, to - from}, px + (size_t)from * pw, pw * 4);

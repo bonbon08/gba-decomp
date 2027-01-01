@@ -4,6 +4,7 @@
 #include "pack.h"
 #include "video.h"
 #include "depth.h"
+#include "cube.h"
 #define IO(a) m.io[(a) >> 1]
 #define CLEAR 0x8000u
 #define MAXW (SCREEN_W * MAX_HD)
@@ -484,7 +485,7 @@ void ppu_line(int y) {
 #endif
     else if (d & 0x80) {
 #ifndef HANDHELD
-        if (depth) depth_blank(y);
+        if (depth | cube) depth_blank(y);
 #endif
         for (int i = 0; i < SCREEN_W; i++) out[i] = 0x7FFF; screen_fine[y] = 0; }
     else {
@@ -510,7 +511,7 @@ void ppu_line(int y) {
             if ((turn_to - turn_from) * S * S > 4000) everybody(turned_objects); else turned_objects();
         }
 #ifndef HANDHELD
-        if (depth) depth_line(y, shown, turned);
+        if (depth | cube) depth_line(y, shown, turned);
 #endif
     }
     for (int n = 0; n < 2; n++) if (mode && mode < 6) { m.ref[n][0] += (i16)IO(0x22 + 16 * n); m.ref[n][1] += (i16)IO(0x26 + 16 * n); }

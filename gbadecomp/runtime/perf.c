@@ -5,6 +5,7 @@
 #include <time.h>
 #include "perf.h"
 #include "depth.h"
+#include "cube.h"
 #include "record.h"
 int perf;
 const char *const perf_names[3] = {"Aus", "Bilder je Sekunde", "Ausführlich"};
@@ -45,7 +46,7 @@ void perf_loop(u32 frame, int shown, u64 interpreted) {
     if (drawn < frames * .94 || frames / s < rec_rate * .94) spent[PERF_OUTPUT] += spent[PERF_SHOW];
     double all = spent[PERF_GAME] + spent[PERF_PICTURE] + spent[PERF_OUTPUT];
     snprintf(line[0], sizeof *line, "%.1f FPS · Tempo %.0f %%", drawn / s, frames / s / rec_rate * 100);
-    if (depth && depth_rows) snprintf(line[0] + strlen(line[0]), sizeof *line - strlen(line[0]), " · 2.5D mit %d Zeilen", depth_rows);
+    if ((depth || cube) && depth_rows) snprintf(line[0] + strlen(line[0]), sizeof *line - strlen(line[0]), " · %s mit %d Zeilen", cube ? "3D" : "2.5D", depth_rows);
     snprintf(line[1], sizeof *line, "Spiel %.1f · Bild %.1f · Ausgabe %.1f ms", spent[PERF_GAME] * ms / one, spent[PERF_PICTURE] * ms / pic, spent[PERF_OUTPUT] * ms / pic);
     snprintf(line[2], sizeof *line, "Last %.0f %% · längstes %.1f ms · Interpreter %.0f/Bild", all / (t - begun) * 100, worst * ms, (interpreted - was_interpreted) / one);
     lines = 3;

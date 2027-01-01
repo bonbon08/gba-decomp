@@ -21,7 +21,7 @@ enum { SRC_ALL, SRC_KEYBOARD, SRC_PAD };
 #define DEVICES (2 + PADS)                   /* Tastatur, zweite Tastaturbelegung, Controller */
 typedef struct {
     int fullscreen, vsync, aspect, integer, volume, autofire, autokeys, slot, learn, start, turns;
-    int scale, smooth, lcd, raster, blend, depth, light, gpu;  /* gpu: Kanten glaettet der Grafikchip; -1: wie auf der Befehlszeile */
+    int scale, smooth, lcd, raster, blend, depth, light, cube, cube_view, gpu;  /* gpu: Kanten glaettet der Grafikchip; -1: wie auf der Befehlszeile */
     int perf, record;                        /* Leistungsanzeige, jedes Spiel aufzeichnen; -1: wie auf der Befehlszeile */
     char address[64];                        /* zuletzt beigetretenes Netzwerkspiel */
     char guid[40], pad_name[80], audio[128];
